@@ -35,8 +35,9 @@ export interface SubmitFile {
   /** The whole file with the contributor's edit. */
   content: string
   /** Only on a new page, which goes in with an empty `original`: its sidebar
-   *  title and the entry it follows. The server writes the sidebar line. */
-  create?: { title: string; after: string } | { title: string; before: string }
+   *  title and the entry it follows. The server writes the sidebar line. A new
+   *  framework's overview follows nothing: it comes first. */
+  create?: { title: string; after: string } | { title: string; before: string } | { title: string }
 }
 
 export interface SubmitInput {
@@ -46,6 +47,8 @@ export interface SubmitInput {
   body: string
   /** Their contributors.json profile, to add with the suggestion. */
   profile?: ProfileFields
+  /** The framework the suggestion starts, whose pages are among `files`. */
+  framework?: { slug: string; name: string }
 }
 
 /** What GET /api/profile says: their public GitHub profile, and whether an
@@ -74,6 +77,8 @@ export interface Sent extends Submitted {
   paths: string[]
   /** Saved before suggestions could span pages; read by the Done step. */
   page?: string
+  /** The framework it started, for the Done step. */
+  framework?: { slug: string; name: string; steward: boolean }
 }
 
 /** One of the contributor's open pull requests, for the account menu. */

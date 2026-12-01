@@ -1,11 +1,39 @@
-import { useMemo, useState } from 'react'
-import { ArrowLeft, Card, PlusIcon, SearchIcon } from '../components/ui.js'
+import { useEffect, useMemo, useState } from 'react'
+import { ArrowLeft, Card, LockSmallIcon, PlusIcon, SearchIcon, TrashIcon } from '../components/ui.js'
 import { titleize } from '../lib/format.js'
 import { toSegments } from '../lib/pageGroups.js'
 import EditingSummary from './choose/EditingSummary.js'
 import NewPageStart from './choose/NewPageStart.js'
+import NewFrameworkStart from './choose/NewFrameworkStart.js'
 import type { NewPage } from '../lib/newPages.js'
 import type { FrameworkGroup, PageEntry } from '../lib/types.js'
+
+/** A framework just discarded, while it can still be undone. */
+export interface DiscardedFramework {
+  title: string
+  /** Its pages besides the overview. */
+  pages: number
+  onUndo: () => void
+}
+
+/** "Bridge Security and its 2 pages discarded". */
+export const discardedLabel = (d: { title: string; pages: number }) =>
+  d.pages === 0 ? `${d.title} discarded` : `${d.title} and its ${d.pages} page${d.pages === 1 ? '' : 's'} discarded`
+
+export function UndoStrip({ label, onUndo }: { label: string; onUndo: () => void }) {
+  return (
+    <div role="status" className="mx-3 my-1.5 flex items-center gap-3 rounded-lg bg-fw-surface-2 px-3 py-2 text-[0.8125rem] text-fw-text">
+      <span className="min-w-0 flex-1">{label}</span>
+      <button
+        type="button"
+        onClick={onUndo}
+        className="min-h-11 shrink-0 rounded-md border border-fw-border px-3 text-xs font-semibold text-brand-hover hover:border-brand sm:min-h-0 sm:py-1"
+      >
+        Undo
+      </button>
+    </div>
+  )
+}
 
 // Two-panel page browser: topics on the left, that topic's pages (grouped by
 // subfolder) on the right — mirroring the docs sidebar contributors already know.
@@ -24,7 +52,17 @@ export default function ChoosePageStep({
   onRetry,
   onCreatePage,
   onRemoveNew,
+  topLevel,
+  onCreateFramework,
+  onDiscardFramework,
+  discardedFramework,
+  startIn = null,
+  onStarted,
 }: {
+  /** Arriving from "+ New page in …" on Write: the folder whose start panel
+   *  opens straight away, as if its button had been clicked. */
+  startIn?: string | null
+  onStarted?: () => void
   /** The page list couldn't be loaded from GitHub. */
   listFailed: boolean
   onRetry: () => void
@@ -37,8 +75,17 @@ export default function ChoosePageStep({
   onCreatePage: (page: NewPage) => void
   /** Drop a new page that hasn't been sent, with whatever was written in it. */
   onRemoveNew: (path: string) => void
+  /** Every name directly under docs/pages, for a new framework's address. */
+  topLevel: string[]
+  onCreateFramework: (title: string) => void
+  onDiscardFramework: (framework: string) => void
+  /** Shown where the list starts, for the few seconds Undo lasts. */
+  discardedFramework: DiscardedFramework | null
 }) {
   const [query, setQuery] = useState('')
+  // "Propose a new framework" is picked like a topic: its panel opens where a
+  // topic's pages would.
+  const [proposing, setProposing] = useState(false)
   // Starting a page that doesn't exist yet: a small panel opens where the
   // button was, at the top for the framework itself or under a section for
   // that section. `slot` says which button.
@@ -51,9 +98,24 @@ export default function ChoosePageStep({
   const loading = groups.length === 0
   const q = query.trim().toLowerCase()
 
-  const activeGroup = groups.find((g) => g.framework === framework)
+  const activeGroup = proposing ? undefined : groups.find((g) => g.framework === framework)
   const segments = activeGroup ? toSegments(activeGroup.pages) : []
   const taken = useMemo(() => new Set(groups.flatMap((g) => g.pages.map((p) => p.path))), [groups])
+
+  // The start panel asked for on Write: the framework's own, at the top, or
+  // the one under the section it's for.
+  useEffect(() => {
+    if (!startIn || !activeGroup) return
+    const i = segments.findIndex((seg) => seg.key && `${activeGroup.framework}/${seg.key}` === startIn)
+    setCreating(
+      i >= 0
+        ? { slot: `seg-${i}`, folder: startIn, name: segments[i].label }
+        : { slot: 'top', folder: activeGroup.framework, name: activeGroup.title },
+    )
+    setPane('pages')
+    onStarted?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startIn, activeGroup?.framework])
 
   // Flat cross-topic search results, capped so the list stays scannable.
   const results = useMemo(() => {
@@ -76,7 +138,10 @@ export default function ChoosePageStep({
       <NewPageStart
         folder={folder}
         sectionName={name}
-        siblings={activeGroup.pages.filter((p) => !p.isNew && [activeGroup.framework, ...p.subdir].join('/') === folder)}
+        // In a new framework every page is new, and each can be placed after.
+        siblings={activeGroup.pages.filter(
+          (p) => (activeGroup.isNew || !p.isNew) && [activeGroup.framework, ...p.subdir].join('/') === folder,
+        )}
         taken={taken}
         onStart={(page) => {
           setCreating(null)
@@ -137,28 +202,54 @@ export default function ChoosePageStep({
             ) : loading ? (
               <div className="px-4 py-3 text-sm text-fw-faint">Loading…</div>
             ) : (
-              groups.map((g) => {
-                const active = g.framework === framework
-                return (
-                  <button
-                    key={g.framework}
-                    onClick={() => {
-                      onPickFramework(g.framework)
-                      setPane('pages')
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 px-4 py-2 text-left text-sm transition-colors ${
-                      active
-                        ? 'bg-brand/15 font-medium text-fw-strong'
-                        : 'text-fw-muted hover:bg-fw-surface-2 hover:text-fw-text'
-                    }`}
-                  >
-                    <span className="truncate">{g.title}</span>
-                    {active && (
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
-                    )}
-                  </button>
-                )
-              })
+              <>
+                <button
+                  type="button"
+                  aria-pressed={proposing}
+                  onClick={() => {
+                    setProposing(true)
+                    setCreating(null)
+                    setPane('pages')
+                  }}
+                  className={`mx-2 mb-1.5 flex min-h-11 w-[calc(100%-1rem)] items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-sm font-medium transition-colors ${
+                    proposing
+                      ? 'border-brand/60 bg-brand/15 text-fw-strong'
+                      : 'border-dashed border-fw-border text-brand-hover hover:border-brand/60'
+                  }`}
+                >
+                  <PlusIcon width={14} height={14} className="shrink-0" />
+                  Propose a new framework
+                </button>
+                {discardedFramework && (
+                  <UndoStrip label={discardedLabel(discardedFramework)} onUndo={discardedFramework.onUndo} />
+                )}
+                {groups.map((g) => {
+                  const active = !proposing && g.framework === framework
+                  return (
+                    <button
+                      key={g.framework}
+                      onClick={() => {
+                        setProposing(false)
+                        onPickFramework(g.framework)
+                        setPane('pages')
+                      }}
+                      className={`flex min-h-11 w-full items-center justify-between gap-2 px-4 py-2 text-left text-sm transition-colors sm:min-h-0 ${
+                        active
+                          ? 'bg-brand/15 font-medium text-fw-strong'
+                          : 'text-fw-muted hover:bg-fw-surface-2 hover:text-fw-text'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="truncate">{g.title}</span>
+                        {g.isNew && <NewChip />}
+                      </span>
+                      {active && (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
+                      )}
+                    </button>
+                  )
+                })}
+              </>
             )}
           </aside>
 
@@ -180,22 +271,43 @@ export default function ChoosePageStep({
                 </span>
               )}
             </button>
-            {!activeGroup ? (
+            {proposing ? (
+              <NewFrameworkStart
+                groups={groups}
+                topLevel={topLevel}
+                onStart={(title) => {
+                  setProposing(false)
+                  onCreateFramework(title)
+                }}
+                onCancel={() => {
+                  setProposing(false)
+                  setPane('topics')
+                }}
+                onPickFramework={(fw) => {
+                  setProposing(false)
+                  onPickFramework(fw)
+                }}
+              />
+            ) : !activeGroup ? (
               <div className="px-5 py-4 text-sm text-fw-faint">
                 Select a topic to see its pages.
               </div>
+            ) : activeGroup.isNew ? (
+              <NewFrameworkPages
+                group={activeGroup}
+                path={path}
+                onPickPage={onPickPage}
+                onRemoveNew={onRemoveNew}
+                onDiscard={() => onDiscardFramework(activeGroup.framework)}
+                newPage={startHere('top', activeGroup.framework, activeGroup.title, (open) => (
+                  <NewPageButton title={activeGroup.title} onClick={open} />
+                ))}
+              />
             ) : (
               <>
               {/* First, so it's there before anyone scrolls a long framework. */}
               {startHere('top', activeGroup.framework, activeGroup.title, (open) => (
-                <button
-                  type="button"
-                  onClick={open}
-                  className="mx-3 mb-1 mt-1 flex w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border border-dashed border-fw-border px-3 py-2 text-left text-sm font-medium text-brand-hover transition-colors hover:border-brand/60"
-                >
-                  <PlusIcon width={14} height={14} />
-                  New page in {activeGroup.title}
-                </button>
+                <NewPageButton title={activeGroup.title} onClick={open} />
               ))}
               {segments.map((seg, i) => (
                 <div key={`${seg.key || '_root'}-${i}`} className="mb-1">
@@ -239,6 +351,80 @@ export default function ChoosePageStep({
 
       <EditingSummary current={current} />
     </Card>
+  )
+}
+
+function NewPageButton({ title, onClick }: { title: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="mx-3 mb-1 mt-1 flex min-h-11 w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border border-dashed border-fw-border px-3 py-2 text-left text-sm font-medium text-brand-hover transition-colors hover:border-brand/60 sm:min-h-0"
+    >
+      <PlusIcon width={14} height={14} className="shrink-0" />
+      New page in {title}
+    </button>
+  )
+}
+
+const NewChip = () => (
+  <span className="shrink-0 rounded-full bg-brand-soft px-1.5 py-px text-[0.625rem] font-semibold uppercase tracking-wide text-brand-hover">
+    New
+  </span>
+)
+
+// A framework started in this browser: it can be thrown away whole, its
+// overview stays first, and every page in it is new.
+function NewFrameworkPages({
+  group,
+  path,
+  onPickPage,
+  onRemoveNew,
+  onDiscard,
+  newPage,
+}: {
+  group: FrameworkGroup
+  path: string
+  onPickPage: (path: string) => void
+  onRemoveNew: (path: string) => void
+  onDiscard: () => void
+  newPage: React.ReactNode
+}) {
+  const [overview, ...rest] = group.pages
+  return (
+    <>
+      <div className="flex items-center gap-3 border-b border-fw-border px-5 py-2 text-[0.8125rem] text-fw-muted">
+        <span className="min-w-0 flex-1">
+          <span className="hidden sm:inline">New framework. </span>Saved in this browser until you send it.
+        </span>
+        <button
+          type="button"
+          onClick={onDiscard}
+          className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2 text-[0.8125rem] font-medium text-del hover:bg-fw-surface-2 sm:min-h-0 sm:py-1"
+        >
+          <TrashIcon width={14} height={14} aria-hidden />
+          <span className="hidden sm:inline">Discard framework</span>
+          <span className="sm:hidden">Discard</span>
+        </button>
+      </div>
+      <div className="pt-1">{newPage}</div>
+      {overview && (
+        <div className="relative">
+          <PageRow page={overview} active={overview.path === path} onPick={onPickPage} />
+          <span className="pointer-events-none absolute right-3 top-1/2 flex -translate-y-1/2 items-center gap-1 text-xs text-fw-faint">
+            <LockSmallIcon width={12} height={12} aria-hidden />
+            Always first
+          </span>
+        </div>
+      )}
+      {rest.map((p) => (
+        <PageRow key={p.path} page={p} active={p.path === path} onPick={onPickPage} onRemove={() => onRemoveNew(p.path)} />
+      ))}
+      <p className="px-5 pb-2 pt-3 text-xs leading-relaxed text-fw-faint">
+        Each page you add gets a row in the overview&apos;s &ldquo;What this framework covers&rdquo; list, ready for its
+        one-line summary.
+      </p>
+    </>
   )
 }
 
@@ -304,8 +490,8 @@ function PageRow({
       <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center">
         <span className="truncate">{page.title}</span>
         {page.isNew && (
-          <span className="ml-2 shrink-0 self-start rounded-full bg-brand-soft px-1.5 py-px text-[0.625rem] font-semibold uppercase tracking-wide text-brand-hover sm:self-auto">
-            New
+          <span className="ml-2 self-start sm:self-auto">
+            <NewChip />
           </span>
         )}
         {context && (
@@ -318,13 +504,14 @@ function PageRow({
   )
   if (!onRemove) return row
   // A new page exists only in this browser, so this is the only way to drop it.
+  // Shown on hover with a mouse; always, on a touch screen, which has none.
   return (
     <div className="group/row relative">
       {row}
       <button
         type="button"
         onClick={onRemove}
-        className="absolute right-3 top-1/2 hidden -translate-y-1/2 rounded px-1.5 py-0.5 text-xs text-fw-faint hover:bg-fw-surface-2 hover:text-del group-hover/row:block group-focus-within/row:block"
+        className="absolute right-3 top-1/2 hidden min-h-11 -translate-y-1/2 rounded px-1.5 py-0.5 text-xs text-fw-faint hover:bg-fw-surface-2 hover:text-del group-hover/row:block group-focus-within/row:block sm:min-h-0 [@media(hover:none)]:block"
       >
         Remove
       </button>

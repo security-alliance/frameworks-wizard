@@ -18,7 +18,6 @@ export default function BlockEditor({
   blocks,
   wrap,
   onChangeBlock,
-  focus,
   onFocusEditor,
   intro,
 }: {
@@ -28,9 +27,6 @@ export default function BlockEditor({
   /** Shown above the first section, in the same column. */
   intro?: ReactNode
   onChangeBlock: (id: string, text: string) => void
-  /** Focus mode. The measure grows with the card, so the column doesn't sit in
-   *  the middle of a wider box with new gutters on either side of it. */
-  focus: boolean
   onFocusEditor: (editor: Editor) => void
 }) {
   const contexts = pageContexts(blocks)
@@ -59,9 +55,7 @@ export default function BlockEditor({
 
   return (
     <div
-      className={`mx-auto w-full space-y-4 px-4 py-6 sm:py-8 transition-[max-width] duration-300 ease-out motion-reduce:transition-none sm:px-8 ${
-        focus ? 'max-w-216' : 'max-w-3xl'
-      }`}
+      className="mx-auto w-full max-w-3xl space-y-4 px-4 py-6 sm:px-8 sm:py-8 xl:max-w-216"
     >
       {intro}
       {render(toTree(blocks))}

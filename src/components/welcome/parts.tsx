@@ -131,7 +131,7 @@ export function StartCta({
           unqualified version of a claim the rail qualifies. */}
       {footnote && (
         <p className="mt-3 text-xs text-fw-faint">
-          Existing pages for now. Creating new ones is on the way.
+          Improve a page, write a new one, or propose a new framework.
         </p>
       )}
     </div>

@@ -19,10 +19,12 @@ Nothing goes live automatically: maintainers review every suggestion, as they wo
 
 1. **Start**: a short intro with a small interactive demo and an FAQ.
 2. **Choose**: pick a page, in the same order as the site's sidebar, or search for one. A
-   suggestion can cover several pages.
+   suggestion can cover several pages. From here contributors can also start a new page in any
+   section, or propose a whole new framework, which starts with its overview page.
 3. **Write**: edit the page as rich text, with a formatting guide and a "Copy instructions for AI"
-   button for help with the docs' style. Drafts are kept in the browser, so a reload doesn't lose
-   work.
+   button for help with the docs' style. A new page has a panel beside it for what it needs besides
+   its text: its description, its tags, and its place among its section's pages. Drafts are kept in
+   the browser, so a reload doesn't lose work.
 4. **Check**: the rendered page with additions and removals marked in place, plus a line-by-line
    diff.
 5. **Send**: a note for the maintainers, a preview of the pull request, and the framework's steward
@@ -31,8 +33,6 @@ Nothing goes live automatically: maintainers review every suggestion, as they wo
 
 Signed-in contributors can keep track of the suggestions they've sent, and their saved drafts, from
 their profile menu.
-
-Coming soon: creating new pages, with new frameworks following after that.
 
 ## How sending works
 
@@ -46,6 +46,10 @@ that, pressing Send:
 2. Opens a pull request to the Frameworks docs, using the repo's usual pull request template.
 3. Asks the framework's steward, if it has one, to review. People credited on the pages are named
    but not tagged, so nobody gets a notification about a typo.
+
+New pages and new frameworks also need their place in the site's menu. The wizard adds it in the
+same commit, marked so it shows only on the preview site until the maintainers move it to the main
+one, as the contributing guide asks.
 
 If the docs changed while the contributor was writing, GitHub combines the two when the suggestion
 is merged. If someone changed the same lines, the pull request says so, and maintainers sort it

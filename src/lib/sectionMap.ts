@@ -2,7 +2,7 @@ import { splitFrontmatter } from './github.js'
 import { joinBlocks, splitBlocks } from './blocks.js'
 import { applyDraft, readDraft } from './drafts.js'
 import { loadPage } from './newPages.js'
-import { PLACEHOLDERS } from './placeholders.js'
+import { PLACEHOLDERS, PLACEHOLDER_TEXTS } from './placeholders.js'
 
 // The section map: the list in an overview page of every page in its section,
 // one line each on what it covers. The content model asks for one on every
@@ -122,6 +122,40 @@ export function insertMapRow(text: string, route: string, title: string, before:
     }
   }
   lines.splice(at, 0, row)
+  return lines.join('\n')
+}
+
+// A row: its marker, the page's link, the separator and the line after it.
+const rowRe = (route: string) =>
+  new RegExp(`^(\\s*(?:\\d+[.)]|[-*+])\\s+\\[[^\\]]*\\]\\(${route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\))(\\s*(?::|—)\\s*)?(.*)$`)
+
+/** The line a page's row says about it: '' while it's a placeholder, null
+ *  when the text has no row for the page. Wrapped lines are joined. */
+export function rowLine(text: string, route: string): string | null {
+  const lines = text.split('\n')
+  const at = lines.findIndex((l) => rowRe(route).test(l))
+  if (at < 0) return null
+  const parts = [rowRe(route).exec(lines[at])![3]]
+  for (let i = at + 1; i < lines.length && lines[i].trim() && !ITEM_RE.test(lines[i]) && !/^#/.test(lines[i]); i++) {
+    parts.push(lines[i].trim())
+  }
+  const line = parts.join(' ').trim()
+  return PLACEHOLDER_TEXTS.includes(line) ? '' : line
+}
+
+/**
+ * The text with the page's row saying `line` (its placeholder when `line` is
+ * empty), on one line, keeping the row's separator, `:` or ` — `.
+ */
+export function setRowLine(text: string, route: string, line: string, placeholder: string = PLACEHOLDERS.mapRow): string {
+  const lines = text.split('\n')
+  const at = lines.findIndex((l) => rowRe(route).test(l))
+  if (at < 0) return text
+  const m = rowRe(route).exec(lines[at])!
+  let end = at + 1
+  while (end < lines.length && lines[end].trim() && !ITEM_RE.test(lines[end]) && !/^#/.test(lines[end])) end++
+  const sep = m[2]?.includes('—') ? ' — ' : ': '
+  lines.splice(at, end - at, `${m[1]}${sep}${line.trim().replace(/\s+/g, ' ') || placeholder}`)
   return lines.join('\n')
 }
 

@@ -36,8 +36,9 @@ export default function PrPreview({
   user?: AuthUser
   /** What `buildPrBody` is given, so the preview can't drift from it. */
   body: PrBodyInput
-  /** The files, and how much of each moved. */
-  files: { rel: string; added: number; removed: number }[]
+  /** The files, and how much of each moved, or what the file is (`note`) for
+   *  one the wizard writes itself. */
+  files: { rel: string; added: number; removed: number; note?: string }[]
 }) {
   const [raw, setRaw] = useState(false)
 
@@ -89,10 +90,14 @@ export default function PrPreview({
             {files.map((f) => (
               <li key={f.rel} className="flex items-center gap-2 px-3 py-1.5">
                 <span className="truncate font-mono text-[0.6875rem] text-fw-muted">{f.rel}</span>
-                <span className="ml-auto shrink-0 font-mono text-[0.6875rem]">
-                  <span className="text-add">+{f.added}</span>{' '}
-                  <span className="text-del">−{f.removed}</span>
-                </span>
+                {f.note ? (
+                  <span className="ml-auto shrink-0 text-[0.6875rem] text-fw-faint">{f.note}</span>
+                ) : (
+                  <span className="ml-auto shrink-0 font-mono text-[0.6875rem]">
+                    <span className="text-add">+{f.added}</span>{' '}
+                    <span className="text-del">−{f.removed}</span>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -157,6 +162,28 @@ export default function PrPreview({
                 </p>
               )}
             </section>
+
+            {parts.framework && (
+              <section>
+                <Heading>New framework</Heading>
+                <p className="mt-1.5 text-[0.75rem] text-fw-muted">
+                  <span className="font-semibold text-fw-text">{parts.framework.name}</span>, at{' '}
+                  <span className="font-mono text-[0.6875rem]">/{parts.framework.slug}</span>, with{' '}
+                  {parts.framework.pages.length === 1 ? 'its overview' : 'these pages'}:
+                </p>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[0.75rem] text-fw-muted">
+                  {parts.framework.pages.map((name) => (
+                    <li key={name}>{name}</li>
+                  ))}
+                </ul>
+                <p className="mt-1.5 text-[0.75rem] text-fw-muted">
+                  Its sidebar entry and its section in Overview of each framework, if included, are marked dev only.
+                </p>
+                {parts.framework.steward && (
+                  <p className="mt-1.5 text-[0.75rem] text-fw-muted">The author would like to steward this framework.</p>
+                )}
+              </section>
+            )}
 
             <section>
               <Heading>{TEMPLATE_SECTIONS.type}</Heading>

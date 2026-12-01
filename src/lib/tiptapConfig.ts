@@ -305,6 +305,47 @@ const Placeholders = Extension.create({
   },
 })
 
+// Under a page map's heading, a note on how its rows work, drawn by the editor
+// and never part of the page. Shown only inside `.fw-new-framework` (a new
+// framework's overview, whose rows the wizard keeps; see newFrameworks.ts);
+// hidden everywhere else by CSS.
+const MAP_NOTE_HEADING = 'What this framework covers'
+const MapNote = Extension.create({
+  name: 'mapNote',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: new PluginKey('mapNote'),
+        props: {
+          decorations(state) {
+            const notes: Decoration[] = []
+            state.doc.descendants((node, pos) => {
+              if (node.type.name !== 'heading') return !node.isTextblock
+              if (node.textContent.trim() !== MAP_NOTE_HEADING) return false
+              notes.push(
+                Decoration.widget(
+                  pos + node.nodeSize,
+                  () => {
+                    const note = document.createElement('div')
+                    note.className = 'fw-map-note'
+                    note.contentEditable = 'false'
+                    note.textContent =
+                      'Rows appear here as you add pages, in sidebar order. The links are filled in for you; write one line on what each page covers.'
+                    return note
+                  },
+                  { side: -1, ignoreSelection: true, key: 'map-note' },
+                ),
+              )
+              return false
+            })
+            return DecorationSet.create(state.doc, notes)
+          },
+        },
+      }),
+    ]
+  },
+})
+
 /**
  * Turn each line that is, or ends with, a placeholder into an empty line (or
  * its real text alone) showing the hint. Run once as a section opens, before
@@ -788,6 +829,7 @@ export const proseExtensions = [
   ChecklistBoxes,
   PageContextExtension,
   Placeholders,
+  MapNote,
   Markdown.configure({
     html: true,
     tightLists: true,

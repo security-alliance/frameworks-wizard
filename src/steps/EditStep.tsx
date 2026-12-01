@@ -3,13 +3,12 @@ import BlockEditor from '../components/editor/BlockEditor.js'
 import HelpPanel from '../components/editor/HelpPanel.js'
 import Toolbar from '../components/editor/Toolbar.js'
 import PageDetails, { detailsLeft } from '../components/editor/PageDetails.js'
-import type { DetailsStatus } from '../components/editor/PageDetails.js'
+import type { MapLine } from '../components/editor/PageDetails.js'
+import SidePanel, { RailIcons, usePanelHidden } from '../components/SidePanel.js'
 import type { NewPage } from '../lib/newPages.js'
 import {
   Card,
   ExternalIcon,
-  FocusIcon,
-  ExitFocusIcon,
   PencilIcon,
 } from '../components/ui.js'
 import type { Editor } from '@tiptap/react'
@@ -39,17 +38,24 @@ export default function EditStep({
   current,
   newPage,
   siblings,
-  details,
+  listName,
+  newFramework = false,
+  mapLine,
+  onOpenPage,
+  onNewPage,
   onChangeDetails,
-  onAddToMap,
   mapRow,
-  focus,
-  onToggleFocus,
   restored,
   onDiscardDraft,
   onDismissRestored,
   persisted,
+  detailsKind = 'page',
+  frameworkName,
 }: {
+  /** What kind of new page this is, for Page details. */
+  detailsKind?: 'page' | 'overview' | 'frameworkPage'
+  /** Set on a new framework's overview: the framework's name. */
+  frameworkName?: string
   loading: boolean
   error: string | null
   blocks: Block[]
@@ -61,18 +67,19 @@ export default function EditStep({
   current?: PageEntry
   /** Set when the open page is one written from scratch. */
   newPage?: NewPage
-  /** Its section's other pages in the sidebar, for Page details. */
+  /** Its section's other pages in the sidebar, for the panel. */
   siblings: PageEntry[]
-  /** What Page details still needs, for its checklist and the badge. */
-  details: DetailsStatus
+  /** The section or framework they're in. */
+  listName: string
+  newFramework?: boolean
+  /** Its line in the overview's page list, where it has one. */
+  mapLine: MapLine | null
+  onOpenPage: (path: string) => void
+  onNewPage: () => void
   onChangeDetails: (page: NewPage) => void
-  onAddToMap?: () => void
   /** Set when this page is a section map holding a new page's row: which
    *  page, a way back to it, and its description to put in the row. */
   mapRow?: { title: string; onBack: () => void; onUseDescription?: () => void } | null
-  /** Everything that isn't the page is hidden. */
-  focus: boolean
-  onToggleFocus: () => void
   /** What a saved draft did to this page when it loaded, if there was one. */
   restored: { applied: number; skipped: number } | null
   onDiscardDraft: () => void
@@ -93,29 +100,24 @@ export default function EditStep({
   const identity = useMemo(() => blocks.map((b) => b.id).join('|'), [blocks])
   useEffect(() => setActiveEditor(null), [identity])
 
-  const width = focus ? 'max-w-248' : 'max-w-4xl'
+  const width = 'max-w-4xl'
 
   // Formatting help sits outside the card, to its right, where there's room
   // for both (card + gap + 320px panel): the writing column keeps its width and
   // nothing covers it. The pair is centred, so the card moves left as it opens,
   // and the negative margin lets the pair spill past the app's column by the
-  // panel's share. That needs xl, or 1720px for the wider focus-mode card: the
-  // wizard scales up with the window (see `html` in index.css), and between
-  // 1280px and 1600px the normal card and panel grow in step with it, but the
-  // focus-mode pair only fits once the scaling has stopped. Below
+  // panel's share. That needs xl. Below
   // it there's no room beside the card, and it floats over the page under the
   // toolbar instead (anchored to the sticky header, so it's on screen wherever
   // the page is scrolled to), capped at the screen's height with its own scroll.
-  // Page details, for a new page, docks in the same place: one side panel at a
-  // time.
-  const [panel, setPanel] = useState<'help' | 'details' | null>(null)
+  // A new page has its own panel on the left (see SidePanel). With it, help docks on the right only where all three
+  // fit, and floats under the toolbar below that.
+  const [panel, setPanel] = useState<'help' | null>(null)
   const helpOpen = panel !== null
   const helpId = useId()
   const toggleHelp = () => setPanel((p) => (p === 'help' ? null : 'help'))
-  const toggleDetails = () => setPanel((p) => (p === 'details' ? null : 'details'))
-  useEffect(() => {
-    if (!newPage && panel === 'details') setPanel(null)
-  }, [newPage, panel])
+  const withPanel = !!newPage
+  const [panelHidden, setPanelHidden] = usePanelHidden()
   // The page's scroll arrows sit in the same bottom-right corner the panel
   // docks into, and drew over its last lines. They step aside while it's open
   // (see `fw-scrollnav` in index.css): it's opened to be read, and closing it
@@ -125,109 +127,89 @@ export default function EditStep({
     return () => document.documentElement.removeAttribute('data-help-open')
   }, [helpOpen])
   const closeHelp = () => setPanel(null)
-  const left = detailsLeft(details)
+  const left = newPage ? detailsLeft(newPage) : 0
   const sidePanel = (where: 'in' | 'out', className: string) =>
-    panel === 'details' && newPage ? (
-      <PageDetails
-        id={`${helpId}-${where}`}
-        page={newPage}
-        siblings={siblings}
-        status={details}
-        onChange={onChangeDetails}
-        onAddToMap={onAddToMap}
-        onClose={closeHelp}
-        className={className}
-      />
-    ) : panel === 'help' ? (
-      <HelpPanel id={`${helpId}-${where}`} onClose={closeHelp} className={className} />
-    ) : null
-  const side = focus
-    ? { row: 'min-[1720px]:-mx-[6.5rem] min-[1720px]:flex min-[1720px]:items-start min-[1720px]:justify-center min-[1720px]:gap-4', out: 'hidden min-[1720px]:block', in: 'min-[1720px]:hidden' }
-    : { row: 'xl:-mx-14 xl:flex xl:items-start xl:justify-center xl:gap-4', out: 'hidden xl:block', in: 'xl:hidden' }
+    panel === 'help' ? <HelpPanel id={`${helpId}-${where}`} onClose={closeHelp} className={className} /> : null
+  const side =
+    withPanel
+      ? { row: 'min-[1720px]:-mx-[6.5rem] min-[1720px]:flex min-[1720px]:items-start min-[1720px]:justify-center min-[1720px]:gap-4', out: 'hidden min-[1720px]:block', in: 'min-[1720px]:hidden' }
+      : { row: 'xl:-mx-14 xl:flex xl:items-start xl:justify-center xl:gap-4', out: 'hidden xl:block', in: 'xl:hidden' }
 
   return (
-    <div className={helpOpen ? side.row : ''}>
-      <div className="w-full min-w-0">
-      {/* Above the card, not inside it. Tucked under the sticky header among
-          the toolbar and the page name it would read as more editor furniture,
-          which is exactly what the eye skips on the way to the text. */}
-      <DraftNotice
-        restored={restored}
-        onDiscardDraft={onDiscardDraft}
-        onDismiss={onDismissRestored}
-        persisted={persisted}
-        className={`mx-auto mb-4 ${width}`}
-      />
+    <>
+    {/* Above the card and its panel, not inside them. Tucked under the sticky
+        header among the toolbar and the page name it would read as more editor
+        furniture, which is exactly what the eye skips on the way to the text.
+        Outside the panel's row, so the panel and the card start level. */}
+    <DraftNotice
+      restored={restored}
+      onDiscardDraft={onDiscardDraft}
+      onDismiss={onDismissRestored}
+      persisted={persisted}
+      className={`mx-auto mb-4 ${width} ${withPanel ? 'xl:-mx-14 xl:max-w-none' : 'xl:max-w-232'}`}
+    />
+    <div
+      className={
+        withPanel
+          ? `xl:-mx-14 xl:flex xl:items-stretch ${helpOpen ? 'min-[1720px]:-mx-[6.5rem]' : ''}`
+          : `xl:-mx-14 ${helpOpen ? side.row : ''}`
+      }
+    >
+      {withPanel && newPage && (
+        <SidePanel
+          title={detailsKind === 'overview' ? 'Overview' : newPage.title}
+          status={
+            left === 0 ? 'Ready to send' : `${left} thing${left === 1 ? '' : 's'} left before you can send`
+          }
+          count={left ? `${left} left` : ''}
+          hidden={panelHidden}
+          onHide={() => setPanelHidden(true)}
+          onShow={() => setPanelHidden(false)}
+          review={left}
+          groups={[
+            { id: 'pd-details', label: 'Description and tags', icon: RailIcons.details, attention: left > 0 },
+            ...(mapLine
+              ? [{ id: 'pd-map', label: `Its line in the ${mapLine.where} overview`, icon: RailIcons.list, attention: !mapLine.listed || !mapLine.value }]
+              : []),
+            { id: 'pd-pages', label: `Pages in ${listName}`, icon: RailIcons.folder },
+            { id: 'pd-new', label: `New page in ${listName}`, icon: RailIcons.plus, onClick: onNewPage },
+          ]}
+        >
+          <PageDetails
+            page={newPage}
+            kind={detailsKind}
+            siblings={siblings}
+            listName={listName}
+            newFramework={newFramework}
+            mapLine={mapLine}
+            onChange={onChangeDetails}
+            onOpenPage={onOpenPage}
+            onNewPage={onNewPage}
+          />
+        </SidePanel>
+      )}
+      <div className="w-full min-w-0 xl:flex-1">
 
       {/* No `overflow-hidden` on the card: it would make this a scroll container
           and `position: sticky` inside it would quietly stop working. The header
           rounds its own top corners instead.
-          Focus mode gives the card a little more room as the chrome folds away,
-          and takes 300ms over it to match. Without the growth the mode would
-          only be a subtraction — things leave, nothing arrives, and the editor
-          ends up somewhere it was never seen to move to. */}
+          From xl the text column is wider, the same on every page; with a new
+          page's panel the card fills the row beside it, and otherwise it's just
+          wide enough for the text. */}
       <Card
-        className={`mx-auto flex flex-col p-0 transition-[max-width] duration-300 ease-out motion-reduce:transition-none ${width}`}
+        className={`mx-auto flex flex-col p-0 ${width} ${withPanel ? 'xl:max-w-none xl:rounded-l-none' : 'xl:max-w-232'}`}
       >
-        <div className="sticky top-0 z-20 rounded-t-2xl border-b border-fw-border bg-fw-surface/95 backdrop-blur">
+        <div className={`sticky top-0 z-20 rounded-t-2xl ${withPanel ? 'xl:rounded-tl-none' : ''} border-b border-fw-border bg-fw-surface/95 backdrop-blur`}>
           <div className="flex items-center justify-between gap-4 px-5 py-2.5">
-            <PageIdentity current={current} />
+            <PageIdentity current={current} frameworkName={frameworkName} />
 
             <div className="flex shrink-0 items-center gap-2">
-              {/* A new page's description, tags and place live in its
-                  frontmatter and the sidebar, which the editor doesn't show.
-                  The badge counts what's still missing. */}
-              {newPage && (
-                <button
-                  onClick={toggleDetails}
-                  aria-expanded={panel === 'details'}
-                  aria-controls={`${helpId}-out ${helpId}-in`}
-                  className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    panel === 'details'
-                      ? 'border-brand bg-brand/15 text-fw-strong'
-                      : 'border-fw-border text-fw-text hover:border-brand/60'
-                  }`}
-                >
-                  Page details
-                  {left > 0 && (
-                    <span className="rounded-full bg-brand px-1.5 text-[0.625rem] font-semibold text-white">
-                      {left} left
-                    </span>
-                  )}
-                </button>
-              )}
               {dirty && (
                 <button
                   onClick={onReset}
                   className="rounded-md px-2 py-1 text-xs font-medium text-fw-muted hover:bg-fw-surface-2 hover:text-fw-text"
                 >
                   Undo all changes
-                </button>
-              )}
-
-              {/* Leaving is a labelled word, not a glyph. Entering hides the
-                  stepper, the brand bar and the step controls, so the icon that
-                  got you in is one of the few things still on screen and the way
-                  back out has to be unmissable. */}
-              {focus ? (
-                <button
-                  onClick={onToggleFocus}
-                  className="flex items-center gap-1.5 rounded-md border border-fw-border px-2 py-1 text-xs font-medium text-fw-muted hover:border-brand/60 hover:text-fw-text"
-                >
-                  <ExitFocusIcon />
-                  Exit focus
-                  <kbd className="ml-0.5 rounded border border-fw-border bg-fw-surface-2 px-1 font-mono text-[0.625rem] text-fw-faint">
-                    Esc
-                  </kbd>
-                </button>
-              ) : (
-                <button
-                  onClick={onToggleFocus}
-                  title="Hide everything except the page"
-                  aria-label="Focus mode"
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-fw-faint hover:bg-fw-surface-2 hover:text-fw-text"
-                >
-                  <FocusIcon />
                 </button>
               )}
 
@@ -269,16 +251,19 @@ export default function EditStep({
         ) : (
           <>
             {mapRow && <MapRowBanner {...mapRow} />}
-            <BlockEditor
-              blocks={blocks}
-              wrap={wrap}
-              onChangeBlock={onChangeBlock}
-              focus={focus}
-              onFocusEditor={setActiveEditor}
-              intro={!focus && <EditTip />}
-            />
+            {/* A new framework's overview shows the note under its page map
+                heading (MapNote in tiptapConfig.ts). */}
+            <div className={detailsKind === 'overview' ? 'fw-new-framework' : undefined}>
+              <BlockEditor
+                blocks={blocks}
+                wrap={wrap}
+                onChangeBlock={onChangeBlock}
+                onFocusEditor={setActiveEditor}
+                intro={<EditTip />}
+              />
+            </div>
             {newPage && (
-              <p className="mx-auto mb-6 w-full max-w-3xl px-8 text-xs text-fw-faint">
+              <p className="mx-auto mb-6 w-full max-w-3xl px-8 text-xs text-fw-faint xl:max-w-216">
                 Grey text is a hint. It disappears as you type and is never saved.
               </p>
             )}
@@ -288,9 +273,10 @@ export default function EditStep({
       </div>
       {sidePanel(
         'out',
-        `fw-card-shadow w-80 shrink-0 rounded-2xl border border-fw-border bg-fw-surface p-5 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto ${side.out}`,
+        `fw-card-shadow w-80 shrink-0 rounded-2xl border border-fw-border bg-fw-surface p-5 xl:sticky xl:top-4 xl:self-start xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto ${side.out}`,
       )}
     </div>
+    </>
   )
 }
 
@@ -430,7 +416,7 @@ function DraftNotice({
 // Which page is open. Two steps back from here the contributor picked it out of
 // 350; by the time they're deep in a paragraph it should still be on screen,
 // which is the sticky header's job.
-function PageIdentity({ current }: { current?: PageEntry }) {
+function PageIdentity({ current, frameworkName }: { current?: PageEntry; frameworkName?: string }) {
   if (!current) {
     return <h2 className="text-sm font-semibold text-fw-strong">Make your changes</h2>
   }
@@ -440,13 +426,18 @@ function PageIdentity({ current }: { current?: PageEntry }) {
         <span className="truncate">{current.title}</span>
         {current.isNew && (
           <span className="shrink-0 rounded-full bg-add-soft px-1.5 py-px text-[0.625rem] font-semibold text-add">
-            New page
+            {frameworkName ? 'New framework' : 'New page'}
           </span>
         )}
       </h2>
       <p className="truncate text-[0.6875rem] text-fw-faint">
-        {[current.frameworkTitle, ...current.subdirTitles].join(' › ')} · nothing is
-        published until we review it
+        {frameworkName ? (
+          <>{frameworkName}. Nothing is published until we review it.</>
+        ) : (
+          <>
+            {[current.frameworkTitle, ...current.subdirTitles].join(' › ')} · nothing is published until we review it
+          </>
+        )}
       </p>
     </div>
   )

@@ -1,5 +1,43 @@
 @import "tailwindcss";
 
+/* The note under a new framework's page map heading (see MapNote in
+   tiptapConfig.ts). Not part of the page, so it can't be selected or typed in. */
+.fw-map-note {
+  display: none;
+}
+.fw-new-framework .fw-map-note {
+  display: block;
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--fw-surface-2);
+  color: var(--fw-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  user-select: none;
+}
+
+/* A panel that scrolls without a bar in the way: thin, and only visible
+   while the pointer is over it. */
+.fw-quiet-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.fw-quiet-scroll:hover,
+.fw-quiet-scroll:focus-within {
+  scrollbar-color: var(--fw-border) transparent;
+}
+
+/* Tailwind 4 gives buttons the arrow cursor. Everything clickable here shows
+   the hand, as links do. */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  summary {
+    cursor: pointer;
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * Frameworks theme tokens
  *

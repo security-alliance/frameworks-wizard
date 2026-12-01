@@ -97,6 +97,11 @@ export interface FrameworkGroup {
   /** As the sidebar shows it. */
   title: string
   pages: PageEntry[]
+  /** Listed under Frameworks in the sidebar, as opposed to Introduction,
+   *  Guides, Certifications and the like. */
+  isFramework?: boolean
+  /** Started in the wizard, not on GitHub yet: see newFrameworks.ts. */
+  isNew?: boolean
 }
 
 /** A run of pages sharing a subfolder, for the picker. */

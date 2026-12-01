@@ -1,4 +1,4 @@
-import { SPOTLIGHT_URL } from '../lib/prTemplate.js'
+import { SPOTLIGHT_URL, STEWARDSHIP_URL } from '../lib/prTemplate.js'
 import { Card, Button, CheckIcon, ExternalIcon, PencilIcon } from '../components/ui.js'
 import { DISCORD_URL } from '../lib/prTemplate.js'
 import type { Sent } from '../lib/send.js'
@@ -43,8 +43,12 @@ export default function DoneStep({
         </div>
         <h2 className="text-xl font-semibold text-fw-strong">Sent. Thank you!</h2>
         <p className="mt-2 text-sm leading-relaxed text-fw-muted">
-          Your suggestion for {describe(sent.pages ?? [sent.page ?? 'this page'])} is on
-          GitHub as #{sent.number}, waiting for review.
+          {sent.framework ? (
+            <>Your proposal for the {sent.framework.name} framework</>
+          ) : (
+            <>Your suggestion for {describe(sent.pages ?? [sent.page ?? 'this page'])}</>
+          )}{' '}
+          is on GitHub as #{sent.number}, waiting for review.
         </p>
         <a href={sent.url} target="_blank" rel="noopener noreferrer" className="mt-6 inline-block">
           <Button>
@@ -77,6 +81,9 @@ export default function DoneStep({
         </p>
       )}
 
+      {sent.framework ? (
+        <FrameworkNext name={sent.framework.name} steward={sent.framework.steward} />
+      ) : (
       <section className="mt-8">
         <h3 className="text-sm font-semibold text-fw-strong">What happens next</h3>
         <ul className="mt-2 list-disc space-y-1.5 pl-5 text-[0.8125rem] leading-relaxed text-fw-muted">
@@ -95,10 +102,12 @@ export default function DoneStep({
           <li>Once it&apos;s accepted, your change appears on the site.</li>
         </ul>
       </section>
+      )}
 
       {/* Asked here rather than before sending: now there's a link to share. */}
       <p className="mt-6 rounded-lg border border-fw-border-soft bg-fw-surface-2/40 p-3 text-[0.8125rem] leading-relaxed text-fw-muted">
-        Want the community&apos;s take too? Share the link in{' '}
+        {sent.framework ? 'Want the community’s take on the scope too?' : 'Want the community’s take too?'} Share the
+        link in{' '}
         <a
           href={DISCORD_URL}
           target="_blank"
@@ -107,7 +116,7 @@ export default function DoneStep({
         >
           our Discord
         </a>
-        . Worth it for judgement calls, or anything you&apos;re not sure about.
+        .{!sent.framework && <> Worth it for judgement calls, or anything you&apos;re not sure about.</>}
       </p>
 
       <div className="mt-8 text-center">
@@ -116,6 +125,51 @@ export default function DoneStep({
         </Button>
       </div>
     </Card>
+  )
+}
+
+const DEV_SITE = 'https://frameworks.securityalliance.dev/'
+const A = 'font-medium text-brand-hover underline'
+
+// A new framework is reviewed for its scope before its pages, and lands on the
+// dev site first: said here, so the wait reads as the process, not silence.
+function FrameworkNext({ name, steward }: { name: string; steward: boolean }) {
+  const link = (href: string, text: string) => (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={A}>
+      {text}
+    </a>
+  )
+  return (
+    <>
+      <section className="mt-8">
+        <h3 className="text-sm font-semibold text-fw-strong">What happens next for a new framework</h3>
+        <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-[0.8125rem] leading-relaxed text-fw-muted">
+          <li>
+            The maintainers look at the scope first: is it a domain of its own, or a better fit inside an existing
+            framework? If it fits elsewhere, we&apos;ll suggest where.
+          </li>
+          <li>Then the pages get the usual review. Questions and suggested changes reach you through GitHub.</li>
+          <li>
+            Once merged, it&apos;s on the {link(DEV_SITE, 'dev site')}. It moves to the main site when the maintainers
+            promote it.
+          </li>
+          <li>More pages can come in their own suggestions once it&apos;s merged.</li>
+        </ol>
+      </section>
+      <p className="mt-6 rounded-lg border border-brand/30 bg-brand-soft/30 p-3 text-[0.8125rem] leading-relaxed text-fw-text">
+        {steward ? (
+          <>
+            You said you&apos;d like to steward {name}, and the pull request says so too. We&apos;ll talk about it
+            there. Meanwhile, here&apos;s {link(STEWARDSHIP_URL, 'what stewards do')}.
+          </>
+        ) : (
+          <>
+            Want to look after {name} over time? {link(STEWARDSHIP_URL, 'Read what stewards do')}, then tell us in the
+            pull request.
+          </>
+        )}
+      </p>
+    </>
   )
 }
 

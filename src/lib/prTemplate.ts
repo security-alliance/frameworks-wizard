@@ -156,7 +156,9 @@ export interface PrPage {
  * lines. A maintainer can retitle it; the title says it spans frameworks so
  * they know to look.
  */
-export function buildPrTitle(pages: PrPage[]): string {
+export function buildPrTitle(pages: PrPage[], framework?: { slug: string; name: string } | null): string {
+  // A new framework is what the suggestion is about, whatever else is in it.
+  if (framework) return `docs(${framework.slug}): add ${framework.name} framework`
   if (pages.length === 0) return 'docs: update page'
   // A suggestion adding a page is about that page, even when it also edits
   // others along the way (its row in the section map, say): `add <title>`, the
@@ -197,6 +199,17 @@ export interface PrBodyInput {
   unattributed?: boolean
   /** Their contributors.json profile goes in with it. */
   addsProfile?: boolean
+  /** A framework the suggestion starts. */
+  newFramework?: NewFrameworkLine | null
+}
+
+export interface NewFrameworkLine {
+  name: string
+  slug: string
+  /** Its pages' names, overview first. */
+  pages: string[]
+  /** The contributor would like to steward it. */
+  steward: boolean
 }
 
 /** One line naming people: "Review requested from the ENS steward: @ghadi8". */
@@ -223,6 +236,8 @@ export interface PrParts {
   attribution: string | null
   /** Said when the contributor's profile goes in with it. */
   profile: string | null
+  /** The framework the suggestion starts, under its own heading. */
+  framework: NewFrameworkLine | null
   /** The "Type of change" lines that apply. */
   types: string[]
   /** The "If applicable" lines that apply. All ticked; the rest are left out. */
@@ -239,6 +254,7 @@ export function prParts({
   volunteer = null,
   unattributed = false,
   addsProfile = false,
+  newFramework = null,
 }: PrBodyInput): PrParts {
   const anyNew = pages.some((p) => p.isNew)
   const anyEdit = pages.some((p) => !p.isNew)
@@ -284,6 +300,7 @@ export function prParts({
       ? 'The contributor has no profile in `contributors.json` yet, so the new page’s `wrote` list is empty.'
       : null,
     profile: addsProfile ? 'added to `contributors.json`, so the Spotlight Zone can show them and their badges' : null,
+    framework: newFramework,
     types: [
       ...(anyNew ? [TEMPLATE_LINES.newContent, TEMPLATE_LINES.outline] : []),
       ...(anyEdit ? [TEMPLATE_LINES.type] : []),
@@ -329,6 +346,20 @@ export function buildPrBody(input: PrBodyInput): string {
   }
 
   if (p.attribution) lines.push('', `**Attribution:** ${p.attribution}`)
+
+  if (p.framework) {
+    lines.push(
+      '',
+      '### New framework',
+      '',
+      `**${p.framework.name}**, at \`/${p.framework.slug}\`, with ${p.framework.pages.length === 1 ? 'its overview' : 'these pages'}:`,
+      '',
+      ...p.framework.pages.map((name) => `- ${name}`),
+      '',
+      'Its sidebar entry and its section in Overview of each framework, if included, are marked dev only.',
+    )
+    if (p.framework.steward) lines.push('', 'The author would like to steward this framework.')
+  }
 
   lines.push('', `### ${TEMPLATE_SECTIONS.type}`, '', ...p.types.map((l) => `- [x] ${l}`))
   if (p.applicable.length) {

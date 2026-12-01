@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import Preview from '../components/Preview.js'
 import DiffView from '../components/DiffView.js'
 import { ArrowDown, Card, ChevronDown } from '../components/ui.js'
+import SidePanel, { PanelSection, RailIcons, usePanelHidden } from '../components/SidePanel.js'
 import { annotateBlocks, changesOnly } from '../lib/inlineDiff.js'
 import { joinBlocks } from '../lib/blocks.js'
 import { headingSkips } from '../lib/headings.js'
-import { MAP_PLACEHOLDERS, placeholdersLeft, stripPlaceholders } from '../lib/placeholders.js'
+import { MAP_PLACEHOLDERS, dropEmptySections, placeholdersLeft, stripPlaceholders } from '../lib/placeholders.js'
 import type { Block, ContributorDirectory, Frontmatter, PageEntry } from '../lib/types.js'
 
 // Step: review changes.
@@ -22,7 +23,19 @@ export default function ReviewStep({
   dirty,
   isNew = false,
   mapNudge = null,
+  framework = null,
+  needed = [],
+  onEdit,
+  pagesBar = [],
+  onCheckPage,
 }: {
+  /** What sending waits for, for a new page or framework (see Send). */
+  needed?: { label: string; done: boolean; onFix?: () => void }[]
+  /** Back to Write, on this page. */
+  onEdit?: () => void
+  /** A new framework's pages, to check one after another. */
+  pagesBar?: { path: string; title: string; current: boolean }[]
+  onCheckPage?: (path: string) => void
   blocks: Block[]
   fm: Frontmatter
   originalBody: string
@@ -33,8 +46,11 @@ export default function ReviewStep({
   /** A new page its section map doesn't list yet: the overview that holds
    *  the map, and the two ways on. Never blocks sending. */
   mapNudge?: { where: PageEntry; onAdd: () => void; onSkip: () => void } | null
+  /** The open page is in a new framework: the framework as a whole. */
+  framework?: FrameworkCheck | null
 }) {
   const [technical, setTechnical] = useState(false)
+  const [panelHidden, setPanelHidden] = usePanelHidden()
   const [pendingJump, setPendingJump] = useState(0)
   const previewRef = useRef<HTMLDivElement>(null)
   const stop = useRef(0)
@@ -55,7 +71,7 @@ export default function ReviewStep({
   const shownBody = useMemo(
     () =>
       isNew
-        ? stripPlaceholders(joinBlocks(blocks))
+        ? dropEmptySections(stripPlaceholders(joinBlocks(blocks)))
         : stripPlaceholders(changesView ? changesOnly(blocks, pieces, expanded) : body, MAP_PLACEHOLDERS),
     [isNew, changesView, blocks, pieces, expanded, body],
   )
@@ -96,8 +112,12 @@ export default function ReviewStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [technical, pendingJump])
 
-  return (
-    <Card className="mx-auto flex h-[72vh] h-[72dvh] max-w-4xl flex-col overflow-hidden p-0">
+  const card = (
+    <Card
+      className={`mx-auto flex h-[72vh] h-[72dvh] w-full max-w-4xl flex-col overflow-hidden p-0 ${
+        isNew ? 'xl:h-auto xl:min-h-[72vh] xl:max-w-none xl:flex-1 xl:rounded-l-none' : ''
+      }`}
+    >
       {/* Narrow: the controls go under the title rather than squeezing it
           into a column a word wide. */}
       <div className="flex flex-col gap-2 border-b border-fw-border px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 sm:px-5">
@@ -105,6 +125,22 @@ export default function ReviewStep({
           <h2 className="text-sm font-semibold text-fw-strong">
             {isNew ? 'Check your new page' : 'Check your changes'}
           </h2>
+          {pagesBar.length > 1 && (
+            <nav aria-label="Pages of the framework" className="mt-0.5 flex flex-wrap gap-x-1.5 text-xs text-fw-muted">
+              {pagesBar.map((p, i) => (
+                <span key={p.path}>
+                  {i > 0 && <span className="mr-1.5 text-fw-faint">·</span>}
+                  {p.current ? (
+                    <span className="font-semibold text-fw-strong">{p.title}</span>
+                  ) : (
+                    <button type="button" onClick={() => onCheckPage?.(p.path)} className="hover:text-fw-text hover:underline">
+                      {p.title}
+                    </button>
+                  )}
+                </span>
+              ))}
+            </nav>
+          )}
           <p className="text-xs text-fw-faint">
             {isNew
               ? 'The page as it will be published. Empty sections are left out.'
@@ -159,9 +195,10 @@ export default function ReviewStep({
         </div>
       </div>
 
-      {mapNudge && <MapNudge {...mapNudge} />}
-      {skips.length > 0 && <HeadingSkips skips={skips} />}
-      {leftover > 0 && (
+      {/* A new page's notices are in the panel instead (see CheckPanel). */}
+      {!isNew && mapNudge && <MapNudge {...mapNudge} />}
+      {!isNew && skips.length > 0 && <HeadingSkips skips={skips} />}
+      {!isNew && leftover > 0 && (
         // A new page's template parts still holding only their placeholder.
         // They're left out of what's sent, so an empty one would just be
         // missing from the page: said here, while it's one step back to write.
@@ -176,7 +213,7 @@ export default function ReviewStep({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-hidden bg-fw-bg">
+      <div className="min-h-0 flex-1 basis-0 overflow-hidden bg-fw-bg">
         {technical ? (
           <DiffView original={originalBody} edited={editedBody} />
         ) : (
@@ -198,6 +235,31 @@ export default function ReviewStep({
         {technical ? 'Back to the page view' : 'Technical view (line by line)'}
       </button>
     </Card>
+  )
+  if (!isNew) return card
+
+  const review = [
+    ...(framework
+      ? []
+      : leftover > 0
+        ? [{ label: `${leftover} section${leftover === 1 ? '' : 's'} still empty`, action: 'Show me', onClick: onEdit }]
+        : []),
+    ...skips.map((sk) => ({ label: `A heading skips a level: “${sk.heading.text}”`, action: 'Fix', onClick: onEdit })),
+  ]
+  return (
+    <div className={`xl:-mx-14 xl:flex xl:items-stretch`}>
+      <CheckPanel
+        needed={needed}
+        framework={framework}
+        mapNudge={mapNudge}
+        review={review}
+        hidden={panelHidden}
+        onHide={() => setPanelHidden(true)}
+        onShow={() => setPanelHidden(false)}
+      />
+      {/* As tall as the panel beside it, and never shorter than usual. */}
+      <div className="min-w-0 xl:flex xl:flex-1 xl:flex-col">{card}</div>
+    </div>
   )
 }
 
@@ -248,6 +310,276 @@ function changedElements(root: HTMLElement): HTMLElement[] {
     if (el.parentElement === article && stops[stops.length - 1] !== el) stops.push(el)
   }
   return stops
+}
+
+/** What Check shows about a new framework as a whole. */
+export interface FrameworkCheck {
+  name: string
+  slug: string
+  /** Overview first, in sidebar order: each page's empty sections, by name. */
+  pages: { path: string; title: string; empty: string[] }[]
+  /** Pages whose row in the overview's map has no line yet. */
+  rowsMissing: string[]
+  /** Open a page to write in it. */
+  onOpen: (path: string) => void
+  onAddPage: () => void
+  listing: ListingOffer | null
+}
+
+/** Its paragraph in Overview of each framework. */
+export interface ListingOffer {
+  state: 'offer' | 'added' | 'skipped'
+  paragraph: string
+  /** The frameworks it goes between, once the page has been read. */
+  prev: string | null
+  next: string | null
+  onAdd: (paragraph: string) => void
+  onSkip: () => void
+}
+
+const CHIP = 'shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium'
+const LINK = 'shrink-0 text-xs font-medium text-brand-hover underline'
+const Dot = ({ done }: { done: boolean }) => (
+  <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${done ? 'bg-add' : 'bg-warn'}`} aria-hidden />
+)
+
+// Every Check notice for a new page or framework, in the panel beside the
+// preview, so the preview keeps the whole card. What sending waits for first,
+// then the framework as a whole, then what reviewers will ask about. Only the
+// first group blocks sending.
+function CheckPanel({
+  needed,
+  framework,
+  mapNudge,
+  review,
+  hidden,
+  onHide,
+  onShow,
+}: {
+  hidden: boolean
+  onHide: () => void
+  onShow: () => void
+  needed: { label: string; done: boolean; onFix?: () => void }[]
+  framework: FrameworkCheck | null
+  mapNudge: { where: PageEntry; onAdd: () => void; onSkip: () => void } | null
+  review: { label: string; action: string; onClick?: () => void }[]
+}) {
+  const empty = framework ? framework.pages.flatMap((p) => p.empty.map(() => p.path)) : []
+  const items = [
+    ...(empty.length
+      ? [{ label: `${empty.length} section${empty.length === 1 ? '' : 's'} still empty`, action: 'Show me', onClick: () => framework!.onOpen(empty[0]) }]
+      : []),
+    ...(framework?.rowsMissing.length
+      ? [
+          {
+            label: `${framework.rowsMissing.length} overview row${framework.rowsMissing.length === 1 ? ' has' : 's have'} no summary`,
+            action: 'Write it',
+            onClick: () => framework.onOpen(framework.pages[0].path),
+          },
+        ]
+      : []),
+    ...review,
+  ]
+  const left = needed.filter((n) => !n.done).length
+  const toReview = items.length + (mapNudge ? 1 : 0)
+  const count = [left && `${left} needed`, toReview && `${toReview} to review`].filter(Boolean).join(', ')
+  return (
+    <SidePanel
+      title="Before you send"
+      status={left ? `${left} thing${left === 1 ? '' : 's'} needed before you can send` : 'Nothing here stops you sending'}
+      count={count}
+      hidden={hidden}
+      onHide={onHide}
+      onShow={onShow}
+      needed={left}
+      review={toReview}
+      groups={[
+        ...(needed.length ? [{ id: 'ck-needed', label: 'Needed to send', icon: RailIcons.check, attention: left > 0 }] : []),
+        ...(framework ? [{ id: 'ck-framework', label: framework.name, icon: RailIcons.folder }] : []),
+        ...(toReview ? [{ id: 'ck-review', label: 'Reviewers will ask about', icon: RailIcons.list, attention: true }] : []),
+        ...(framework?.listing ? [{ id: 'ck-listing', label: 'Overview of each framework', icon: RailIcons.page }] : []),
+      ]}
+    >
+      {needed.length > 0 && (
+        <PanelSection id="ck-needed" title="Needed to send">
+          <ul className="space-y-1.5 text-[0.8125rem] text-fw-text">
+            {needed.map((n) => (
+              <li key={n.label} className="flex gap-2">
+                <Dot done={n.done} />
+                <span className="min-w-0 flex-1">{n.label}</span>
+                {!n.done && n.onFix && (
+                  <button type="button" onClick={n.onFix} className={LINK}>
+                    Add
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </PanelSection>
+      )}
+
+      {framework && (
+        <PanelSection
+          id="ck-framework"
+          title={framework.name}
+          aside={<span className={`${CHIP} bg-add-soft text-add`}>New framework</span>}
+        >
+          <p className="-mt-1 mb-2 font-mono text-[0.6875rem] text-fw-faint">
+            /{framework.slug}, {framework.pages.length} page{framework.pages.length === 1 ? '' : 's'}
+          </p>
+          <ul className="space-y-1 text-[0.8125rem] text-fw-text">
+            {framework.pages.map((p) => (
+              <li key={p.path} className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate">{p.title}</span>
+                {p.empty.length ? (
+                  <span className={`${CHIP} bg-warn-soft text-warn`}>
+                    {p.empty.length} section{p.empty.length === 1 ? '' : 's'} empty
+                  </span>
+                ) : (
+                  <span className={`${CHIP} bg-add-soft text-add`}>Ready</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          {framework.pages.length === 1 && (
+            <p className="mt-2.5 text-xs leading-relaxed text-fw-muted">
+              Only the overview so far, and that&apos;s a fine start. Reviewers can agree on the scope first.{' '}
+              <button type="button" onClick={framework.onAddPage} className="font-medium text-brand-hover underline">
+                Add a page now
+              </button>
+            </p>
+          )}
+        </PanelSection>
+      )}
+
+      {(items.length > 0 || mapNudge) && (
+        <PanelSection id="ck-review" title="Reviewers will ask about">
+          <ul className="space-y-1.5 text-[0.8125rem] text-fw-text">
+            {items.map((it) => (
+              <li key={it.label} className="flex gap-2">
+                <Dot done={false} />
+                <span className="min-w-0 flex-1">{it.label}</span>
+                {it.onClick && (
+                  <button type="button" onClick={it.onClick} className={LINK}>
+                    {it.action}
+                  </button>
+                )}
+              </li>
+            ))}
+            {mapNudge && (
+              <li className="flex gap-2">
+                <Dot done={false} />
+                <span className="min-w-0 flex-1">
+                  Its line in the {[mapNudge.where.frameworkTitle, ...mapNudge.where.subdirTitles].join(' › ')} overview
+                  <span className="mt-1 flex gap-3">
+                    <button type="button" onClick={mapNudge.onAdd} className={LINK}>
+                      Add it
+                    </button>
+                    <button type="button" onClick={mapNudge.onSkip} className="text-xs text-fw-muted underline">
+                      Send without it
+                    </button>
+                  </span>
+                </span>
+              </li>
+            )}
+          </ul>
+        </PanelSection>
+      )}
+
+      {framework?.listing && (
+        <PanelSection id="ck-listing">
+          <ListingCard name={framework.name} slug={framework.slug} {...framework.listing} />
+        </PanelSection>
+      )}
+    </SidePanel>
+  )
+}
+
+// Overview of each framework introduces every framework in a paragraph. Added
+// at Send, wrapped in <DevOnly> like every framework not yet on the main site.
+// Offered once; the paragraph can be changed before and after adding it.
+function ListingCard({ name, slug, state, paragraph, prev, next, onAdd, onSkip }: ListingOffer & { name: string; slug: string }) {
+  const [editing, setEditing] = useState(false)
+  const [preview, setPreview] = useState(false)
+  const [text, setText] = useState(paragraph)
+  useEffect(() => setText(paragraph), [paragraph])
+  if (state === 'skipped') {
+    return (
+      <p className="text-xs text-fw-muted">
+        Not added to Overview of each framework.{' '}
+        <button type="button" onClick={() => onAdd(paragraph)} className="font-medium text-brand-hover underline">
+          Add it after all
+        </button>
+      </p>
+    )
+  }
+  const placed = prev && next ? `between ${prev} and ${next}` : prev ? `after ${prev}` : next ? `before ${next}` : ''
+  const btn = 'min-h-11 rounded-lg px-3 text-xs font-semibold xl:min-h-0 xl:py-1.5'
+  return (
+    <div className="rounded-xl border border-brand/40 bg-brand-soft/30 p-3 text-[0.8125rem] leading-relaxed">
+      <p className="font-semibold text-fw-strong">
+        {state === 'added' ? 'Added to Overview of each framework' : 'Add it to Overview of each framework'}
+      </p>
+      <p className="mt-1 text-xs text-fw-muted">
+        A short paragraph, draft-only{placed && `, ${placed}`}.
+      </p>
+      {editing ? (
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value.replace(/\n/g, ' '))}
+          rows={4}
+          aria-label={`Paragraph about ${name}`}
+          className="mt-2 w-full rounded-lg border border-fw-border bg-fw-surface-2 px-2.5 py-2 text-xs text-fw-text focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
+        />
+      ) : (
+        <button type="button" onClick={() => setPreview((v) => !v)} className="mt-1.5 text-xs font-medium text-brand-hover underline">
+          {preview ? 'Hide the preview' : 'Preview it'}
+        </button>
+      )}
+      {preview && !editing && (
+        <div className="mt-2 rounded-lg border border-fw-border bg-fw-surface px-3 py-2">
+          <p className="font-semibold text-fw-strong">{name}</p>
+          <p className={`mt-1 text-xs ${text.trim() ? 'text-fw-text' : 'text-fw-faint'}`}>
+            {text.trim() || 'One or two sentences on what this framework covers.'}
+          </p>
+          <p className="mt-1 text-xs text-brand-hover underline">Explore the {name} framework →</p>
+          <p className="sr-only">Links to /{slug}/overview</p>
+        </div>
+      )}
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        {editing ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(false)
+              if (state === 'added') onAdd(text)
+            }}
+            className={`${btn} bg-brand text-white hover:bg-brand-hover`}
+          >
+            Done
+          </button>
+        ) : state === 'offer' ? (
+          <>
+            <button type="button" onClick={() => onAdd(text)} className={`${btn} bg-brand text-white hover:bg-brand-hover`}>
+              Add it
+            </button>
+            <button type="button" onClick={onSkip} className={`${btn} text-fw-text hover:bg-fw-surface-2`}>
+              Send without it
+            </button>
+          </>
+        ) : (
+          <button type="button" onClick={onSkip} className={`${btn} text-fw-text hover:bg-fw-surface-2`}>
+            Take it out
+          </button>
+        )}
+        {!editing && (
+          <button type="button" onClick={() => setEditing(true)} className={`${btn} text-brand-hover hover:bg-fw-surface-2`}>
+            Edit
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 // Every overview maps its section's pages, one line each, and reviewers ask for

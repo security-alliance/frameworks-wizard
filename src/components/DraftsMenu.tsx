@@ -2,6 +2,29 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, PencilIcon, TrashIcon } from './ui.js'
 import type { DraftSummary } from '../lib/drafts.js'
 
+/** New frameworks in this browser, each listed as one draft with its pages. */
+export interface DraftFrameworks {
+  groups: {
+    slug: string
+    title: string
+    savedAt: number
+    /** Overview first, in sidebar order. `meta` is what's left to do. */
+    pages: { path: string; title: string; meta: string }[]
+  }[]
+  onDiscard: (slug: string) => void
+  /** Just discarded, still undoable. */
+  discarded: { slug: string; title: string; pages: number; savedAt: number }[]
+  onUndo: (slug: string) => void
+}
+
+const NO_FRAMEWORKS: DraftFrameworks = { groups: [], onDiscard: () => {}, discarded: [], onUndo: () => {} }
+
+/** How many drafts the chip counts: a new framework is one. */
+export function draftCount(drafts: DraftSummary[], frameworks: DraftFrameworks = NO_FRAMEWORKS): number {
+  const inGroups = new Set(frameworks.groups.flatMap((g) => g.pages.map((p) => p.path)))
+  return drafts.filter((d) => !inGroups.has(d.path)).length + frameworks.groups.length
+}
+
 // Unfinished work, from anywhere in the wizard.
 //
 // A draft announced only on the editor, for the page you happen to have open,
@@ -20,6 +43,7 @@ export default function DraftsMenu({
   onDiscard,
   discarded,
   onUndo,
+  frameworks = NO_FRAMEWORKS,
 }: {
   drafts: DraftSummary[]
   currentPath: string
@@ -30,8 +54,10 @@ export default function DraftsMenu({
   /** Drafts just discarded, still undoable. */
   discarded: DraftSummary[]
   onUndo: (path: string) => void
+  frameworks?: DraftFrameworks
 }) {
   const [open, setOpen] = useState(false)
+  const count = draftCount(drafts, frameworks)
   const ref = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const panelId = useId()
@@ -55,7 +81,7 @@ export default function DraftsMenu({
   }, [open])
 
   // Kept on screen while the last draft's Undo is still offered.
-  if (drafts.length === 0 && !(open && discarded.length)) return null
+  if (count === 0 && !(open && (discarded.length || frameworks.discarded.length))) return null
 
   return (
     <div ref={ref} className="relative">
@@ -67,7 +93,7 @@ export default function DraftsMenu({
         className="flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand-soft py-1 pl-2.5 pr-2 text-xs font-medium text-brand-hover transition-colors hover:border-brand"
       >
         <PencilIcon width={13} height={13} />
-        {drafts.length} draft{drafts.length === 1 ? '' : 's'}
+        {count} draft{count === 1 ? '' : 's'}
         <ChevronDown
           className={`transition-transform ${open ? 'rotate-180' : ''}`}
         />
@@ -98,6 +124,7 @@ export default function DraftsMenu({
             onDiscard={onDiscard}
             discarded={discarded}
             onUndo={onUndo}
+            frameworks={frameworks}
           />
         </div>
       )}
@@ -118,6 +145,7 @@ export function DraftList({
   onDiscard,
   discarded,
   onUndo,
+  frameworks = NO_FRAMEWORKS,
 }: {
   drafts: DraftSummary[]
   currentPath: string
@@ -126,18 +154,89 @@ export function DraftList({
   onDiscard: (path: string) => void
   discarded: DraftSummary[]
   onUndo: (path: string) => void
+  frameworks?: DraftFrameworks
 }) {
   const live = new Set(drafts.map((d) => d.path))
-  const rows = [
-    ...drafts.map((d) => ({ d, gone: false })),
-    ...discarded.filter((d) => !live.has(d.path)).map((d) => ({ d, gone: true })),
-  ].sort((a, b) => b.d.savedAt - a.d.savedAt)
+  const inGroups = new Set(frameworks.groups.flatMap((g) => g.pages.map((p) => p.path)))
+  type Row =
+    | { kind: 'draft'; d: DraftSummary; gone: boolean; at: number }
+    | { kind: 'framework'; g: DraftFrameworks['groups'][number]; at: number }
+    | { kind: 'frameworkGone'; f: DraftFrameworks['discarded'][number]; at: number }
+  const rows: Row[] = [
+    ...drafts.filter((d) => !inGroups.has(d.path)).map((d) => ({ kind: 'draft' as const, d, gone: false, at: d.savedAt })),
+    ...discarded
+      .filter((d) => !live.has(d.path) && !inGroups.has(d.path))
+      .map((d) => ({ kind: 'draft' as const, d, gone: true, at: d.savedAt })),
+    ...frameworks.groups.map((g) => ({ kind: 'framework' as const, g, at: g.savedAt })),
+    ...frameworks.discarded.map((f) => ({ kind: 'frameworkGone' as const, f, at: f.savedAt })),
+  ].sort((a, b) => b.at - a.at)
 
   return (
     <ul className="max-h-72 overflow-y-auto">
-      {rows.map(({ d, gone }) =>
-        gone ? (
-          <li key={d.path} className="px-2 py-1.5">
+      {rows.map((row) =>
+        row.kind === 'frameworkGone' ? (
+          <li key={`fw-${row.f.slug}`} className="px-2 py-1.5">
+            <div role="status" className="flex items-center justify-between gap-2 rounded-lg bg-fw-surface-2 px-3 py-2">
+              <span className="text-[0.8125rem] text-fw-text">
+                {row.f.pages === 0
+                  ? `${row.f.title} discarded`
+                  : `${row.f.title} and its ${row.f.pages} page${row.f.pages === 1 ? '' : 's'} discarded`}
+              </span>
+              <button
+                type="button"
+                onClick={() => frameworks.onUndo(row.f.slug)}
+                className="min-h-11 shrink-0 rounded-md border border-fw-border px-2.5 text-xs font-medium text-brand-hover hover:border-brand sm:min-h-0 sm:py-1"
+              >
+                Undo
+              </button>
+            </div>
+          </li>
+        ) : row.kind === 'framework' ? (
+          <li key={`fw-${row.g.slug}`} className="px-2 py-1.5">
+            <div className="overflow-hidden rounded-lg border border-fw-border-soft">
+              <div className="flex items-center gap-2 bg-fw-surface-2/60 px-2.5 py-2">
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-fw-text">
+                    {row.g.title}
+                    <span className="hidden rounded-full bg-add-soft px-1.5 py-px text-[0.625rem] font-semibold text-add sm:inline">
+                      New framework
+                    </span>
+                  </p>
+                  <p className="text-xs text-fw-faint">
+                    <span className="sm:hidden">New framework, </span>
+                    {row.g.pages.length} page{row.g.pages.length === 1 ? '' : 's'}
+                    <span className="hidden sm:inline">, edited {relativeTime(row.g.savedAt)}</span>
+                  </p>
+                </div>
+                <button
+                  onClick={() => frameworks.onDiscard(row.g.slug)}
+                  title="Discard this framework"
+                  aria-label={`Discard the ${row.g.title} framework and its ${row.g.pages.length - 1} page${row.g.pages.length === 2 ? '' : 's'}`}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-fw-faint hover:bg-fw-surface-2 hover:text-fw-text sm:h-8 sm:w-8"
+                >
+                  <TrashIcon />
+                </button>
+              </div>
+              <ul>
+                {row.g.pages.map((p) => (
+                  <li key={p.path}>
+                    <button
+                      onClick={() => onOpen(p.path)}
+                      className="flex min-h-11 w-full flex-col justify-center py-1 pl-7 pr-2 text-left hover:bg-fw-surface-2 sm:min-h-0"
+                    >
+                      <span className="text-[0.8125rem] text-fw-text">
+                        {p.title}
+                        {p.path === currentPath && <span className="ml-1.5 text-xs text-fw-faint">· open</span>}
+                      </span>
+                      <span className="hidden text-xs text-fw-faint sm:block">{p.meta}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </li>
+        ) : row.gone ? (
+          <li key={row.d.path} className="px-2 py-1.5">
             <div
               role="status"
               className="flex items-center justify-between gap-2 rounded-lg bg-fw-surface-2 px-3 py-2"
@@ -145,7 +244,7 @@ export function DraftList({
               <span className="text-[0.8125rem] text-fw-text">Draft discarded</span>
               <button
                 type="button"
-                onClick={() => onUndo(d.path)}
+                onClick={() => onUndo(row.d.path)}
                 className="rounded-md border border-fw-border px-2.5 py-1 text-xs font-medium text-brand-hover hover:border-brand"
               >
                 Undo
@@ -153,8 +252,35 @@ export function DraftList({
             </div>
           </li>
         ) : (
+          <DraftRow
+            key={row.d.path}
+            d={row.d}
+            currentPath={currentPath}
+            pageLabel={pageLabel}
+            onOpen={onOpen}
+            onDiscard={onDiscard}
+          />
+        ),
+      )}
+    </ul>
+  )
+}
+
+function DraftRow({
+  d,
+  currentPath,
+  pageLabel,
+  onOpen,
+  onDiscard,
+}: {
+  d: DraftSummary
+  currentPath: string
+  pageLabel: (path: string) => string
+  onOpen: (path: string) => void
+  onDiscard: (path: string) => void
+}) {
+  return (
           <li
-            key={d.path}
             className="flex items-center gap-2 border-b border-fw-border-soft px-3 py-2 last:border-b-0"
           >
             <button
@@ -175,14 +301,11 @@ export function DraftList({
               onClick={() => onDiscard(d.path)}
               title="Discard this draft"
               aria-label={`Discard the draft for ${pageLabel(d.path)}`}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fw-faint hover:bg-fw-surface-2 hover:text-fw-text"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-fw-faint hover:bg-fw-surface-2 hover:text-fw-text sm:h-8 sm:w-8"
             >
               <TrashIcon />
             </button>
           </li>
-        ),
-      )}
-    </ul>
   )
 }
 

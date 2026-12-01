@@ -1,54 +1,6 @@
 // Small shared UI primitives, themed to the Frameworks violet/dark palette.
 
-import { useEffect, useState } from 'react'
 import type { ButtonHTMLAttributes, ReactNode, SVGProps } from 'react'
-
-/**
- * Chrome that folds away instead of vanishing.
- *
- * Focus mode hides the brand bar, the stepper and the step controls at once.
- * Unmounting them would make the page jump, with the editor arriving somewhere
- * it hadn't visibly moved to. Animating the row height means the space is seen
- * to be given up, which is what makes the editor growing into it read as one
- * movement rather than two unrelated ones.
- *
- * `grid-template-rows: 1fr → 0fr` is the trick that animates to a height nobody
- * has to measure. The clip is timed rather than permanent because the brand bar
- * contains a dropdown that hangs outside its own box — clipping forever would
- * cut the account menu in half — and it's a timeout rather than `transitionend`
- * so it still resolves when the OS has asked for no motion and no transition
- * ever fires.
- */
-export function Collapse({
-  open,
-  children,
-}: {
-  open: boolean
-  children: ReactNode
-}) {
-  const [clip, setClip] = useState(!open)
-
-  useEffect(() => {
-    if (!open) {
-      setClip(true)
-      return
-    }
-    const t = setTimeout(() => setClip(false), 320)
-    return () => clearTimeout(t)
-  }, [open])
-
-  return (
-    <div
-      inert={!open}
-      aria-hidden={!open}
-      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none ${
-        open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
-      }`}
-    >
-      <div className={clip ? 'overflow-hidden' : ''}>{children}</div>
-    </div>
-  )
-}
 
 type ButtonVariant = 'primary' | 'ghost' | 'outline'
 
@@ -153,20 +105,6 @@ export const LockSmallIcon = (p: IconProps) => (
     <path d="M8 11V7a4 4 0 0 1 8 0v4" />
   </svg>
 )
-// Enter / leave focus mode. Corner brackets opening outwards, then closing back
-// in — the fullscreen metaphor, which is what the mode actually is: the page
-// minus everything that isn't the page.
-export const FocusIcon = (p: IconProps) => (
-  <svg {...ico} width="15" height="15" {...p}>
-    <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
-  </svg>
-)
-export const ExitFocusIcon = (p: IconProps) => (
-  <svg {...ico} width="15" height="15" {...p}>
-    <path d="M3 8h3a2 2 0 0 0 2-2V3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M21 16h-3a2 2 0 0 0-2 2v3" />
-  </svg>
-)
-// Jump to the top / foot of a long document.
 export const ArrowUp = (p: IconProps) => (
   <svg {...ico} width="16" height="16" strokeWidth="2" {...p}>
     <path d="M12 19V5M5 12l7-7 7 7" />

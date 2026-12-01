@@ -5,6 +5,7 @@ import { REVOKE_URL } from '../lib/github.js'
 import { listPrs, signInAndComeBack } from '../lib/send.js'
 import type { OpenPr } from '../lib/send.js'
 import { DraftList, relativeTime } from './DraftsMenu.js'
+import type { DraftFrameworks } from './DraftsMenu.js'
 import type { DraftSummary } from '../lib/drafts.js'
 import type { AuthUser } from '../lib/types.js'
 
@@ -25,7 +26,9 @@ export default function UserMenu({
   onDiscardDraft,
   discarded,
   onUndoDiscard,
+  frameworks,
 }: {
+  frameworks?: DraftFrameworks
   user: AuthUser
   onSignOut: () => void
   drafts: DraftSummary[]
@@ -80,7 +83,8 @@ export default function UserMenu({
   }, [open])
 
   const name = user.name || user.login
-  const showDrafts = drafts.length > 0 || discarded.length > 0
+  const showDrafts =
+    drafts.length > 0 || discarded.length > 0 || !!frameworks?.groups.length || !!frameworks?.discarded.length
 
   return (
     <div ref={ref} className="relative">
@@ -170,6 +174,7 @@ export default function UserMenu({
                 onDiscard={onDiscardDraft}
                 discarded={discarded}
                 onUndo={onUndoDiscard}
+                frameworks={frameworks}
               />
             </Section>
           )}

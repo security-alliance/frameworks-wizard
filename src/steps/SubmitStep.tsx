@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Card, Button, PencilIcon, ChevronDown, PlusIcon } from '../components/ui.js'
 import PrPreview from './submit/PrPreview.js'
@@ -11,8 +11,21 @@ import { getProfile } from '../lib/send.js'
 import type { GitHubProfile } from '../lib/send.js'
 import { REPO, pageTrail } from '../lib/github.js'
 import { changes, useDraftPages, withBody } from '../lib/suggestion.js'
-import { buildFrontmatter, readNewPage } from '../lib/newPages.js'
-import { MAP_PLACEHOLDERS, stripPlaceholders } from '../lib/placeholders.js'
+import { buildFrontmatter, linkOf, readNewPage } from '../lib/newPages.js'
+import { MAP_PLACEHOLDERS, dropEmptySections, stripPlaceholders } from '../lib/placeholders.js'
+import {
+  FRAMEWORK_LIST_PATH,
+  dropEmptyMap,
+  frameworkOverviewPath,
+  frameworkPages,
+  frameworkParagraph,
+  insertFrameworkSection,
+  isFrameworkOverview,
+  newFrameworkOf,
+  syncFrameworkMap,
+  withDevOnlyImport,
+} from '../lib/newFrameworks.js'
+import type { NewFramework } from '../lib/newFrameworks.js'
 import type { BuiltPage } from '../lib/suggestion.js'
 import {
   SPOTLIGHT_URL,
@@ -76,7 +89,16 @@ export default function SubmitStep({
   onCheckPage,
   onSent,
   onChangeNewPage,
+  frameworkTitles,
+  frameworkList,
+  onChangeFramework,
 }: {
+  /** The sidebar's frameworks by folder, for placing a new one. */
+  frameworkTitles: Map<string, string>
+  /** Overview of each framework as it is on GitHub: null while it loads,
+   *  'error' if it couldn't be read. Only fetched for a new framework. */
+  frameworkList: string | null | 'error'
+  onChangeFramework: (fw: NewFramework) => void
   path: string
   current?: PageEntry
   fm: Frontmatter
@@ -175,15 +197,48 @@ export default function SubmitStep({
     }
   }, [github, choice])
   useEffect(() => saveChoice(choice), [choice])
-  const offerProfile = !!login && !existing && !keyTaken && !!github && !github.pending && !!choice
+  // Offered whenever `develop` doesn't have their profile, even if another
+  // open pull request of theirs adds it: this one shouldn't wait on that one.
+  const offerProfile = !!login && !existing && !keyTaken && !!github && !!choice
   const addsProfile = offerProfile && !!choice?.on
   // A new page credits its author under `wrote`, by the slug of their profile,
   // the one there or the one going in with it. Without either, the PR says so.
   const profile = existing ?? (addsProfile && login ? login.toLowerCase() : null)
   const hasNew = ticked.some((r) => readNewPage(r.path))
+
+  // A framework this suggestion starts: its pages in sidebar order, those
+  // going out, and what it needs to go out at all.
+  const startedBy = [
+    ...new Map(
+      ticked.map((r) => newFrameworkOf(r.path)).filter((f): f is NewFramework => !!f).map((f) => [f.slug, f]),
+    ).values(),
+  ]
+  const fw = startedBy[0] ?? null
+  const fwOrder = fw ? frameworkPages(fw.slug) : []
+  const fwSent = fwOrder.filter((p) => ticked.some((r) => r.path === p.path))
+  const fwHeld = fw ? rows.find((r) => newFrameworkOf(r.path)?.slug === fw.slug && leftOut.includes(r.path)) : undefined
+  const overviewPath = fw ? frameworkOverviewPath(fw.slug) : ''
+  const fwTitle = (p: { path: string; title: string }) => (p.path === overviewPath ? 'Overview' : p.title)
+  const listing = fw?.listedInOverviewOfEach === 'added'
+  // Its paragraph: as edited on Check, or made from the overview's description.
+  const listingText = fw
+    ? (fw.overviewOfEachText ?? frameworkParagraph(fw.title, readNewPage(frameworkOverviewPath(fw.slug))?.description ?? '')).trim()
+    : ''
+  // Placed into the page as the contributor has it, if it's among their drafts.
+  const listedRow = listing ? ticked.find((r) => r.path === FRAMEWORK_LIST_PATH) : undefined
+  const listed = (() => {
+    if (!fw || !listing) return null
+    const base = listedRow?.content ?? (typeof frameworkList === 'string' && frameworkList !== 'error' ? frameworkList : null)
+    if (!base) return null
+    if (!listingText) return null
+    const r = insertFrameworkSection(base, fw.title, fw.slug, listingText, frameworkTitles)
+    return r ? withDevOnlyImport(r.text) : null
+  })()
+
   // The offer is for the first framework in the suggestion with nobody
-  // looking after it, which is the open page's whenever it has changes.
-  const vacancy = stewards.find((g) => g.people.length === 0)?.framework ?? null
+  // looking after it, which is the open page's whenever it has changes. A new
+  // framework asks on its own, in "About your new framework".
+  const vacancy = stewards.find((g) => g.people.length === 0 && g.framework !== fw?.title)?.framework ?? null
 
   const bodyInput: PrBodyInput = {
     note,
@@ -193,39 +248,58 @@ export default function SubmitStep({
     volunteer: answers.stewardInterest ? vacancy : null,
     unattributed: hasNew && !profile,
     addsProfile,
+    newFramework: fw
+      ? { name: fw.title, slug: fw.slug, pages: fwSent.map(fwTitle), steward: fw.stewardInterest }
+      : null,
   }
-  const title = buildPrTitle(pages)
+  const title = buildPrTitle(pages, fw ? { slug: fw.slug, name: fw.title } : null)
 
   // What gets sent: the same title and body the preview draws, and each page
   // twice, as it loaded and as it is now.
-  const request = (): SubmitInput => ({
-    files: ticked.map((r) => {
+  const request = (): SubmitInput => {
+    const files: SubmitInput['files'] = ticked.map((r) => {
       // Placeholders never go out: a new page's empty template parts, and an
       // empty line in a section map's new row (see placeholders.ts).
       const created = readNewPage(r.path)
       if (!created) {
-        return { path: r.path, original: r.original!, content: stripPlaceholders(r.content!, MAP_PLACEHOLDERS) }
+        const content = r.path === FRAMEWORK_LIST_PATH && listed ? listed : r.content!
+        return { path: r.path, original: r.original!, content: stripPlaceholders(content, MAP_PLACEHOLDERS) }
       }
       // Its frontmatter rewritten with the author in it; the body as written.
-      const content = stripPlaceholders(
-        r.content!.replace(
-          /^---\n[\s\S]*?\n---\n/,
-          `---\n${buildFrontmatter(created, profile ? [profile] : [])}\n---\n`,
-        ),
+      let raw = r.content!.replace(
+        /^---\n[\s\S]*?\n---\n/,
+        `---\n${buildFrontmatter(created, profile ? [profile] : [])}\n---\n`,
       )
-      return {
-        path: r.path,
-        original: '',
-        content,
-        create: created.after
-          ? { title: created.title, after: created.after }
-          : { title: created.title, before: created.before ?? '' },
+      // A new framework's page map lists only the pages going out with it.
+      if (fw && r.path === overviewPath) {
+        const rows = fwSent.filter((p) => p.path !== overviewPath).map((p) => ({ route: linkOf(p.path), title: p.title }))
+        raw = syncFrameworkMap(raw, fw.slug, rows)
       }
-    }),
-    title,
-    body: buildPrBody(bodyInput),
-    ...(addsProfile && choice ? { profile: choice.fields } : {}),
-  })
+      const content = dropEmptySections(fw && r.path === overviewPath ? dropEmptyMap(stripPlaceholders(raw)) : stripPlaceholders(raw))
+      // In a new framework: the overview first, every other page after the
+      // one above it among those sent.
+      const at = fwSent.findIndex((p) => p.path === r.path)
+      const create =
+        at === 0
+          ? { title: created.title }
+          : at > 0
+            ? { title: created.title, after: linkOf(fwSent[at - 1].path) }
+            : created.after
+              ? { title: created.title, after: created.after }
+              : { title: created.title, before: created.before ?? '' }
+      return { path: r.path, original: '', content, create }
+    })
+    if (listed && !listedRow && typeof frameworkList === 'string') {
+      files.push({ path: FRAMEWORK_LIST_PATH, original: frameworkList, content: listed })
+    }
+    return {
+      files,
+      title,
+      body: buildPrBody(bodyInput),
+      ...(addsProfile && choice ? { profile: choice.fields } : {}),
+      ...(fw ? { framework: { slug: fw.slug, name: fw.title } } : {}),
+    }
+  }
 
   // Nothing to send. Rendering the form here would leave every field fillable
   // and the note typeable, all of it attached to no change whatsoever. The only
@@ -260,18 +334,67 @@ export default function SubmitStep({
   // A new page's description and tags are what its frontmatter can't do
   // without; they're asked for in Page details, on the Write step.
   const created = ticked.map((r) => readNewPage(r.path)).filter((p): p is NewPage => !!p)
-  const unfinished = created.find((p) => !p.description.trim() || !p.tags?.length)
+  const isDone = (p: NewPage) => !!p.description.trim() && !!p.tags?.length
+  const missingOf = (p: NewPage) =>
+    [!p.description.trim() && 'description', !p.tags?.length && 'tags'].filter(Boolean).join(' and ')
+  const missingCount = created.filter((p) => !isDone(p)).length
+  // Open to begin with while something's missing; folded otherwise. After
+  // that it's the contributor's to open and close.
+  const [detailsOpen, setDetailsOpen] = useState(() => created.some((p) => !isDone(p)))
+  // Drafts load a moment after the step opens: open it then, unless the
+  // contributor has already opened or closed it.
+  const toggledByHand = useRef(false)
+  useEffect(() => {
+    if (missingCount && !toggledByHand.current) setDetailsOpen(true)
+  }, [missingCount])
+  const unfinished = created.find((p) => !isDone(p))
+  // A new framework's overview is "Overview", as in the sidebar, not the
+  // framework's name its heading carries.
+  const newTitle = (p: NewPage) => (isFrameworkOverview(p.path) ? 'Overview' : p.title)
+  // A new framework goes out whole: one per suggestion, its overview with it,
+  // and none of its written pages held back (they'd have no framework to go
+  // into later).
+  const frameworkProblem = !fw
+    ? null
+    : startedBy.length > 1
+      ? `A suggestion can start one framework. Untick the pages of ${startedBy[1].title} to send them on their own.`
+      : !fwSent.some((p) => p.path === overviewPath)
+        ? rows.some((r) => r.path === overviewPath)
+          ? `${fw.title}’s overview goes with its pages. Tick it above.`
+          : `Write in ${fw.title}’s overview first. It goes with its pages.`
+        : fwHeld
+          ? `Send the pages of ${fw.title} together: tick “${nameOf(fwHeld.path)}” above, or remove it on the Choose step.`
+          : listing && !listingText
+            ? 'Your paragraph for Overview of each framework is empty. Write it on the Check step, or take it out there.'
+            : listing && !listed
+            ? frameworkList === 'error'
+              ? 'Overview of each framework couldn’t be read. Take your paragraph out on the Check step, or try again in a minute.'
+              : 'Reading Overview of each framework…'
+            : null
+  // The files in the pull request: the pages, then what the wizard writes
+  // for them.
+  const files = [
+    ...pages
+      .filter((p) => !(listing && p.page.path === FRAMEWORK_LIST_PATH))
+      .map((p) => ({ rel: p.page.rel, added: p.added, removed: p.removed })),
+    ...(fw ? [{ rel: `${fw.slug}/index.mdx`, added: 0, removed: 0, note: 'generated' }] : []),
+    ...(listing ? [{ rel: 'intro/overview-of-each-framework.mdx', added: 0, removed: 0, note: 'one paragraph, draft-only' }] : []),
+    ...(created.length ? [{ rel: 'vocs.config.ts', added: 0, removed: 0, note: 'sidebar, dev only' }] : []),
+    ...(created.length ? [{ rel: 'utils/fetched-tags.json', added: 0, removed: 0, note: 'tags, generated' }] : []),
+  ]
   const blocked =
     ticked.length === 0
       ? 'Tick at least one page above.'
-      : unfinished
-        ? `“${unfinished.title}” needs ${
+      : frameworkProblem
+        ? frameworkProblem
+        : unfinished
+        ? `“${newTitle(unfinished)}” needs ${
             !unfinished.description.trim() && !unfinished.tags?.length
               ? 'a description and tags'
               : !unfinished.description.trim()
                 ? 'a description'
                 : 'tags'
-          }. Add ${!unfinished.description.trim() && !unfinished.tags?.length ? 'them' : 'it'} above, under “About your new page”.`
+          }. Add ${!unfinished.description.trim() && !unfinished.tags?.length ? 'them' : 'it'} above.`
         : !note.trim()
           ? 'Write a note above first. It’s the first thing the maintainers read.'
           : null
@@ -292,6 +415,40 @@ export default function SubmitStep({
         </div>
 
         <div className="space-y-8 px-6 py-6">
+          {fw && (
+            <section className="rounded-xl border border-brand/40 bg-brand-soft/30 p-4">
+              <h3 className="text-sm font-semibold text-fw-strong">About your new framework</h3>
+              <dl className="mt-2.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[0.8125rem]">
+                <dt className="text-fw-muted">Name</dt>
+                <dd className="min-w-0 text-fw-text">
+                  {fw.title} <span className="font-mono text-[0.6875rem] text-fw-faint">/{fw.slug}</span>
+                </dd>
+                <dt className="text-fw-muted">Pages</dt>
+                <dd className="min-w-0 text-fw-text">{fwSent.map(fwTitle).join(', ')}</dd>
+              </dl>
+              <label className="mt-3 flex min-h-11 cursor-pointer gap-3 rounded-lg bg-fw-surface-2/60 p-3">
+                <input
+                  type="checkbox"
+                  checked={fw.stewardInterest}
+                  onChange={(e) => onChangeFramework({ ...fw, stewardInterest: e.target.checked })}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-brand"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[0.8125rem] font-medium text-fw-text">I&apos;d like to steward this framework</span>
+                  <span className="mt-0.5 block text-xs leading-relaxed text-fw-faint">
+                    Stewards review what goes into their framework. Ticking this tells the maintainers you&apos;re
+                    interested; they decide, usually after a few contributions.{' '}
+                    <Link href={STEWARDSHIP_URL}>What stewards do</Link>
+                  </span>
+                </span>
+              </label>
+              <p className="mt-3 text-xs leading-relaxed text-fw-muted">
+                Once merged, it shows on the dev site first. The maintainers review its scope before it moves to the
+                main site.
+              </p>
+            </section>
+          )}
+
           <section>
             <h3 className="text-sm font-semibold text-fw-strong">Pages in this suggestion</h3>
             <p className="mt-1 text-[0.8125rem] leading-relaxed text-fw-muted">
@@ -320,20 +477,60 @@ export default function SubmitStep({
           {/* What a new page needs besides its text, asked here as well as in
               Page details: it's what blocks sending, so it's where the
               contributor is when they find out. Same fields, same page record. */}
-          {created.map((p) => (
-            <section key={p.path} className="rounded-xl border border-fw-border p-4">
-              <h3 className="text-sm font-semibold text-fw-strong">About your new page: {p.title}</h3>
-              <p className="mt-1 text-[0.8125rem] leading-relaxed text-fw-muted">
-                Needed before you send. You can also change these in Page details, on the Write step.
-              </p>
-              <div className="mt-4">
-                <DescriptionField id={`desc-${p.path}`} page={p} onChange={onChangeNewPage} />
+          {/* What new pages need besides their text, in one place: the
+              header says whether anything is missing, and each page says what. */}
+          {created.length > 0 && (
+            <details
+              open={detailsOpen}
+              onToggle={(e) => setDetailsOpen(e.currentTarget.open)}
+              className="group rounded-xl border border-fw-border"
+            >
+              <summary
+                onClick={() => (toggledByHand.current = true)}
+                className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 py-2.5 [&::-webkit-details-marker]:hidden"
+              >
+                <ChevronDown className="shrink-0 -rotate-90 text-fw-faint transition-transform group-open:rotate-0 motion-reduce:transition-none" />
+                <span className="min-w-0 flex-1 text-sm font-semibold text-fw-strong">
+                  {created.length === 1 ? `About your new page: ${newTitle(created[0])}` : `About your ${created.length} new pages`}
+                </span>
+                {missingCount ? (
+                  <span className="shrink-0 rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn">
+                    Review: {missingCount === 1 ? '1 page needs details' : `${missingCount} pages need details`}
+                  </span>
+                ) : (
+                  <span className="shrink-0 rounded-full bg-add-soft px-2 py-0.5 text-[0.6875rem] font-medium text-add">
+                    All set
+                  </span>
+                )}
+              </summary>
+              <div className="space-y-6 border-t border-fw-border px-4 py-4">
+                <p className="text-[0.8125rem] leading-relaxed text-fw-muted">
+                  Each new page needs a description and tags before you send. You can also change them in the panel on
+                  the Write step.
+                </p>
+                {created.map((p) => (
+                  <section key={p.path}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-semibold text-fw-strong">{newTitle(p)}</h3>
+                      {isDone(p) ? (
+                        <span className="rounded-full bg-add-soft px-2 py-0.5 text-[0.6875rem] font-medium text-add">Done</span>
+                      ) : (
+                        <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn">
+                          Needs {missingOf(p)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-3">
+                      <DescriptionField id={`desc-${p.path}`} page={p} onChange={onChangeNewPage} />
+                    </div>
+                    <div className="mt-5">
+                      <TagPicker page={p} onChange={onChangeNewPage} />
+                    </div>
+                  </section>
+                ))}
               </div>
-              <div className="mt-5">
-                <TagPicker page={p} onChange={onChangeNewPage} />
-              </div>
-            </section>
-          ))}
+            </details>
+          )}
 
           <section>
             <label htmlFor="cw-note" className="text-sm font-semibold text-fw-strong">
@@ -421,21 +618,18 @@ export default function SubmitStep({
           request={request}
           pages={ticked.map((r) => nameOf(r.path))}
           nameOf={nameOf}
-          onSent={onSent}
+          onSent={(s) =>
+            onSent(fw ? { ...s, framework: { slug: fw.slug, name: fw.title, steward: fw.stewardInterest } } : s)
+          }
           preview={
             <PreviewFold
               title={title}
-              files={pages.length}
+              files={files.length}
               added={added}
               removed={removed}
               login={auth.status === 'in' ? auth.user?.login : undefined}
             >
-              <PrPreview
-                title={title}
-                user={auth.user}
-                body={bodyInput}
-                files={pages.map((p) => ({ rel: p.page.rel, added: p.added, removed: p.removed }))}
-              />
+              <PrPreview title={title} user={auth.user} body={bodyInput} files={files} />
             </PreviewFold>
           }
         />

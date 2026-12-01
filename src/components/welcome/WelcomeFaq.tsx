@@ -46,7 +46,7 @@ const FAQS: Faq[] = [
   },
   {
     q: 'What am I allowed to edit?',
-    a: 'Any existing page, from a single broken link to a section rewritten by someone who knows the subject better than whoever wrote it first. Creating brand new pages is not wired up yet, but it is on the way.',
+    a: 'Any existing page, from a single broken link to a section rewritten by someone who knows the subject better than whoever wrote it first. You can also write a new page in any framework, or propose a whole new framework, starting with its overview.',
   },
 ]
 

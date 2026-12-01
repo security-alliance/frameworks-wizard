@@ -1,53 +1,61 @@
 import { useEffect, useState } from 'react'
-import { CheckIcon } from '../ui.js'
+import { LockSmallIcon, PlusIcon } from '../ui.js'
+import { PanelSection } from '../SidePanel.js'
 import { DESCRIPTION_RANGE, PRIMARY_TAGS, fetchTags, linkOf } from '../../lib/newPages.js'
 import type { NewPage } from '../../lib/newPages.js'
 import type { PageEntry } from '../../lib/types.js'
 import { descriptionPrompt } from '../../lib/descriptionPrompt.js'
 
-// What a new page needs besides its text, docked beside the editor like the
-// formatting help. Asked for here, once there's a page to describe, rather than
-// before the first word: the description, the tags and the place in the
-// sidebar. The title is the page's own heading, edited in the page.
-//
-// The list at the top is what's left. Sending waits for the description and
-// the tags; the section map is a nudge (see sectionMap.ts).
+// What a new page needs besides its text, in the panel beside the editor (see
+// SidePanel): the description and tags its frontmatter can't do without, its
+// line in the overview's page list, and its place among its section's pages.
+// The title is the page's own heading, edited in the page.
 
-export interface DetailsStatus {
-  title: boolean
-  tags: boolean
-  description: boolean
-  /** Null while it's being worked out. */
-  listed: boolean | null
+/** What sending waits for: its description and its tags. */
+export const detailsLeft = (page: NewPage) => [page.description.trim(), page.tags?.length].filter((x) => !x).length
+
+/** Its row in the overview's page list, edited from here. */
+export interface MapLine {
+  /** "Bridge Security", "Isolation & Sandboxing". */
+  where: string
+  /** False while the overview doesn't list it yet. */
+  listed: boolean
+  /** What its row says about it; '' while that's empty. */
+  value: string
+  onChange: (line: string) => void
+  /** Add its row, where it isn't listed yet. */
+  onAdd?: () => void
 }
-
-/** How many of the checklist's items are still open, for the header badge. */
-export const detailsLeft = (s: DetailsStatus) =>
-  [s.title, s.tags, s.description, s.listed !== false].filter((done) => !done).length
 
 export default function PageDetails({
   page,
+  kind = 'page',
   siblings,
-  status,
+  listName,
+  newFramework = false,
+  mapLine,
   onChange,
-  onAddToMap,
-  onClose,
-  id,
-  className = '',
+  onOpenPage,
+  onNewPage,
 }: {
   page: NewPage
+  /** A new framework's overview, which is its map and always first, or
+   *  another page of a new framework, whose map row is kept for it. */
+  kind?: 'page' | 'overview' | 'frameworkPage'
   /** The section's pages in the sidebar, in order, without this one. */
   siblings: PageEntry[]
-  status: DetailsStatus
+  /** The section or framework they're in. */
+  listName: string
+  newFramework?: boolean
+  mapLine: MapLine | null
   onChange: (page: NewPage) => void
-  /** Add the page's row to its section map; absent when there's no map. */
-  onAddToMap?: () => void
-  onClose: () => void
-  id?: string
-  className?: string
+  onOpenPage: (path: string) => void
+  /** "+ New page in <section>". */
+  onNewPage: () => void
 }) {
+  const overview = kind === 'overview'
   // Where it sits among the section's pages: after `after`, or first.
-  const at = page.after ? siblings.findIndex((p) => linkOf(p.path) === page.after) + 1 : 0
+  const at = overview ? 0 : page.after ? siblings.findIndex((p) => linkOf(p.path) === page.after) + 1 : 0
   // A section's overview introduces it and maps its pages, so it stays first:
   // a new page can go anywhere after it, never above it.
   const floor = siblings[0] && /\/overview\.mdx$/.test(siblings[0].path) ? 1 : 0
@@ -57,93 +65,161 @@ export default function PageDetails({
       after: i === 0 ? '' : linkOf(siblings[i - 1].path),
       before: i === 0 && siblings.length ? linkOf(siblings[0].path) : '',
     })
-  const rows = siblings.map((p) => ({ title: p.title, mine: false }))
-  rows.splice(at, 0, { title: page.title, mine: true })
+  const rows: { title: string; path: string; mine: boolean }[] = siblings.map((p) => ({
+    title: p.title,
+    path: p.path,
+    mine: false,
+  }))
+  rows.splice(at, 0, { title: overview ? 'Overview' : page.title, path: page.path, mine: true })
 
   return (
-    <aside id={id} aria-label="Page details" className={className}>
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-base font-semibold text-fw-strong">Page details</h2>
-        <button
-          type="button"
-          onClick={onClose}
-          className="text-xs text-fw-faint hover:text-fw-text"
-          aria-label="Close page details"
-        >
-          Close
-        </button>
-      </div>
-      <p className="mt-0.5 text-xs text-fw-faint">Needed before you send</p>
+    <div className="text-sm">
+      <PanelSection id="pd-details">
+        <DescriptionField
+          id="pd-desc"
+          page={page}
+          onChange={onChange}
+          hint={
+            overview
+              ? 'What search engines show for the framework. Name the domain, then the main topics its pages cover.'
+              : undefined
+          }
+        />
+        <div className="mt-5">
+          <TagPicker
+            page={page}
+            onChange={onChange}
+            hint={
+              overview
+                ? 'A new framework has no pages to learn from yet, so nothing is pre-picked. Choose who it’s for.'
+                : undefined
+            }
+          />
+        </div>
+      </PanelSection>
 
-      <ul className="mt-4 space-y-2 rounded-lg bg-fw-surface-2/60 p-3 text-sm">
-        <Check done={status.title}>Title</Check>
-        <Check done={status.tags}>Tags</Check>
-        <Check done={status.description}>Description</Check>
-        <Check done={status.listed === true}>
-          Listed in the section map
-          {status.listed === false && onAddToMap && (
-            <button type="button" onClick={onAddToMap} className="ml-2 text-xs font-medium text-brand-hover underline">
-              Add it
-            </button>
-          )}
-        </Check>
-      </ul>
+      {mapLine && <MapLineField page={page} line={mapLine} />}
 
-      <section className="mt-6">
-        <DescriptionField id="pd-desc" page={page} onChange={onChange} />
-      </section>
-
-      <section className="mt-6">
-        <TagPicker page={page} onChange={onChange} />
-      </section>
-
-      {siblings.length > 0 && (
-        <section className="mt-6">
-          <span className={LABEL}>Place in the sidebar</span>
-          <ol className="mt-2 rounded-lg border border-fw-border p-1.5 text-[0.8125rem]">
-            {rows.map((r, i) =>
-              r.mine ? (
-                <li
-                  key="mine"
-                  className="flex items-center gap-1 rounded-md bg-brand-soft px-2 py-1.5 font-medium text-fw-strong"
+      <PanelSection
+        id="pd-pages"
+        title={`Pages in ${listName}`}
+        aside={
+          newFramework && (
+            <span className="rounded-full bg-brand-soft px-1.5 py-px text-[0.625rem] font-semibold uppercase tracking-wide text-brand-hover">
+              New
+            </span>
+          )
+        }
+      >
+        <ol className="space-y-0.5 text-[0.8125rem]">
+          {rows.map((r, i) => {
+            const isOverview = i === 0 && /\/overview\.mdx$/.test(r.path)
+            return r.mine ? (
+              <li
+                key={r.path}
+                className="flex min-h-9 items-center gap-1 rounded-md bg-brand-soft px-2 py-1 font-medium text-fw-strong"
+              >
+                <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                {overview ? (
+                  <span className="flex shrink-0 items-center gap-1 text-xs font-normal text-fw-faint">
+                    <LockSmallIcon width={11} height={11} aria-hidden />
+                    Always first
+                  </span>
+                ) : (
+                  <>
+                    <MoveButton label="Move up" disabled={i <= floor} onClick={() => moveTo(i - 1)}>
+                      ↑
+                    </MoveButton>
+                    <MoveButton label="Move down" disabled={i === rows.length - 1} onClick={() => moveTo(i + 1)}>
+                      ↓
+                    </MoveButton>
+                  </>
+                )}
+              </li>
+            ) : (
+              <li key={r.path}>
+                <button
+                  type="button"
+                  onClick={() => onOpenPage(r.path)}
+                  className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-fw-muted hover:bg-fw-surface-2 hover:text-fw-text"
                 >
                   <span className="min-w-0 flex-1 truncate">{r.title}</span>
-                  <MoveButton label="Move up" disabled={i <= floor} onClick={() => moveTo(i - 1)}>
-                    ↑
-                  </MoveButton>
-                  <MoveButton label="Move down" disabled={i === rows.length - 1} onClick={() => moveTo(i + 1)}>
-                    ↓
-                  </MoveButton>
-                </li>
-              ) : (
-                <li key={`${r.title}-${i}`} className="truncate px-2 py-1.5 text-fw-muted">
-                  {r.title}
-                </li>
-              ),
-            )}
-          </ol>
-        </section>
-      )}
-    </aside>
+                  {isOverview && <span className="shrink-0 text-xs text-fw-faint">Always first</span>}
+                </button>
+              </li>
+            )
+          })}
+        </ol>
+        <button
+          type="button"
+          onClick={onNewPage}
+          className="mt-2 flex min-h-11 w-full items-center gap-2 rounded-lg border border-dashed border-fw-border px-3 text-left text-[0.8125rem] font-medium text-brand-hover hover:border-brand/60 xl:min-h-9"
+        >
+          <PlusIcon width={13} height={13} className="shrink-0" />
+          New page in {listName}
+        </button>
+      </PanelSection>
+    </div>
   )
 }
 
-function Check({ done, children }: { done: boolean; children: React.ReactNode }) {
+// Its line in the overview's page list. The row is in the overview, a page of
+// its own that joins the suggestion; this edits it from here, so nobody has to
+// go and find it.
+function MapLineField({ page, line }: { page: NewPage; line: MapLine }) {
+  const id = `pd-map-${page.path}`
+  const [value, setValue] = useState(line.value)
+  // From the overview, except while it's being typed in here.
+  useEffect(() => {
+    if (document.activeElement?.id !== id) setValue(line.value)
+  }, [line.value, id])
   return (
-    <li className="flex items-center gap-2.5">
-      <span
-        className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border ${
-          done ? 'border-add bg-add text-white' : 'border-fw-faint'
-        }`}
-        aria-hidden
-      >
-        {done && <CheckIcon width={11} height={11} />}
-      </span>
-      <span className={done ? 'text-fw-text' : 'text-fw-muted'}>
-        {children}
-        <span className="sr-only">{done ? ' (done)' : ' (to do)'}</span>
-      </span>
-    </li>
+    <PanelSection id="pd-map" title={<label htmlFor={id}>Its line in the {line.where} overview</label>}>
+      {line.listed ? (
+        <>
+          <input
+            id={id}
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value)
+              line.onChange(e.target.value)
+            }}
+            placeholder="One line on what this page covers"
+            className="w-full rounded-lg border border-fw-border bg-fw-surface-2 px-3 py-2 text-sm text-fw-text placeholder:text-fw-faint focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
+          />
+          {page.description.trim() && value.trim() !== page.description.trim() && (
+            <button
+              type="button"
+              onClick={() => {
+                setValue(page.description.trim())
+                line.onChange(page.description.trim())
+              }}
+              className="mt-1.5 text-xs font-medium text-brand-hover underline"
+            >
+              Use your page description
+            </button>
+          )}
+          <p className="mt-1.5 text-xs leading-relaxed text-fw-faint">
+            Saved into the overview&apos;s page list, which goes out with this suggestion.
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="text-xs leading-relaxed text-fw-muted">
+            The {line.where} overview lists its pages, one line each. Reviewers will ask for this page&apos;s line.
+          </p>
+          {line.onAdd && (
+            <button
+              type="button"
+              onClick={line.onAdd}
+              className="mt-2 min-h-11 rounded-lg bg-brand px-3 text-xs font-semibold text-white hover:bg-brand-hover xl:min-h-0 xl:py-1.5"
+            >
+              Add it to the list
+            </button>
+          )}
+        </>
+      )}
+    </PanelSection>
   )
 }
 
@@ -195,10 +271,12 @@ export function DescriptionField({
   id,
   page,
   onChange,
+  hint = 'What search engines show. Start with the topic, then name the tools, attacks or standards it covers.',
 }: {
   id: string
   page: NewPage
   onChange: (page: NewPage) => void
+  hint?: string
 }) {
   const length = page.description.trim().length
   const [lo, hi] = DESCRIPTION_RANGE
@@ -207,7 +285,7 @@ export function DescriptionField({
       <label htmlFor={id} className={LABEL}>
         Description
       </label>
-      <p className={HINT}>What search engines show. Start with the topic, then name the tools, attacks or standards it covers.</p>
+      <p className={HINT}>{hint}</p>
       {/* Right under the hint, where it's seen before the empty box. */}
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
         <AskAi path={page.path} />
@@ -275,7 +353,15 @@ function AskAi({ path }: { path: string }) {
 }
 
 /** A new page's tags: the usual five first, the rest on request. Also on Send. */
-export function TagPicker({ page, onChange }: { page: NewPage; onChange: (page: NewPage) => void }) {
+export function TagPicker({
+  page,
+  onChange,
+  hint = 'Who the page is for. Pre-picked from what this section usually uses.',
+}: {
+  page: NewPage
+  onChange: (page: NewPage) => void
+  hint?: string
+}) {
   const [known, setKnown] = useState<string[]>([])
   const [more, setMore] = useState(false)
   const [own, setOwn] = useState('')
@@ -297,7 +383,7 @@ export function TagPicker({ page, onChange }: { page: NewPage; onChange: (page: 
   return (
     <>
       <span className={LABEL}>Tags</span>
-      <p className={HINT}>Who the page is for. Pre-picked from what this section usually uses.</p>
+      <p className={HINT}>{hint}</p>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {[...PRIMARY_TAGS, ...shown].map((t) => (
           <Tag key={t} on={tags.includes(t)} onClick={() => toggle(t)}>

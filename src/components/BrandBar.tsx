@@ -1,9 +1,10 @@
 import UserMenu from './UserMenu.js'
 import DraftsMenu from './DraftsMenu.js'
-import { Collapse, SunIcon, MoonIcon } from './ui.js'
+import { SunIcon, MoonIcon } from './ui.js'
 import type { AuthState } from '../lib/types.js'
 import type { Theme } from '../lib/useTheme.js'
 import type { DraftSummary } from '../lib/drafts.js'
+import type { DraftFrameworks } from './DraftsMenu.js'
 
 const LOGO_URL =
   'https://frameworks-static.s3.us-east-2.amazonaws.com/images/logo/frameworks-full.svg'
@@ -18,7 +19,6 @@ export default function BrandBar({
   auth,
   theme,
   onToggleTheme,
-  minimal = false,
   drafts,
   currentPath,
   pageLabel,
@@ -26,7 +26,10 @@ export default function BrandBar({
   onDiscardDraft,
   discarded,
   onUndoDiscard,
+  frameworks,
 }: {
+  /** New frameworks, each listed as one draft. */
+  frameworks?: DraftFrameworks
   /** Drafts just discarded, still undoable. */
   discarded: DraftSummary[]
   onUndoDiscard: (path: string) => void
@@ -38,20 +41,13 @@ export default function BrandBar({
   pageLabel: (path: string) => string
   onOpenDraft: (path: string) => void
   onDiscardDraft: (path: string) => void
-  /** Focus mode. The logo stays — it's the one mark saying whose site this is,
-   *  and a page with no header at all reads as something that has come loose
-   *  rather than something you chose. Everything that invites you to go and do
-   *  something else folds away. */
-  minimal?: boolean
 }) {
   return (
     <>
-      <Collapse open={!minimal}>
-        <div className="bg-brand px-4 py-1.5 text-center text-xs font-medium italic text-white">
-          This is a work in progress and not a release. We are looking for
-          volunteers.
-        </div>
-      </Collapse>
+      <div className="bg-brand px-4 py-1.5 text-center text-xs font-medium italic text-white">
+        This is a work in progress and not a release. We are looking for
+        volunteers.
+      </div>
 
       {/* `relative z-30`: the blur makes the header a layer of its own, and the
           drafts menu's `z-50` only counts inside it. Without a place for the
@@ -59,11 +55,7 @@ export default function BrandBar({
           positioned) was drawn over the open menu. The account menu opens
           from here too. */}
       <header
-        className={`relative z-30 flex items-center justify-between gap-3 px-5 backdrop-blur transition-[padding,background-color] duration-300 ease-out motion-reduce:transition-none ${
-          minimal
-            ? 'bg-transparent py-2'
-            : 'border-b border-fw-border-soft bg-fw-bg/70 py-3'
-        }`}
+        className="relative z-30 flex items-center justify-between gap-3 border-b border-fw-border-soft bg-fw-bg/70 px-5 py-3 backdrop-blur"
       >
         <a
           href={SITE_URL}
@@ -75,16 +67,13 @@ export default function BrandBar({
           <img
             src={LOGO_URL}
             alt="SEAL Frameworks"
-            className={`w-auto transition-[height] duration-300 ease-out motion-reduce:transition-none ${
-              minimal ? 'h-7' : 'h-9 sm:h-11'
-            }`}
+            className="h-9 w-auto sm:h-11"
             onError={(e) => {
               e.currentTarget.style.display = 'none'
             }}
           />
         </a>
 
-        <Collapse open={!minimal}>
           <div className="flex items-center gap-2">
             <DraftsMenu
               drafts={drafts}
@@ -94,6 +83,7 @@ export default function BrandBar({
               onDiscard={onDiscardDraft}
               discarded={discarded}
               onUndo={onUndoDiscard}
+              frameworks={frameworks}
             />
           <button
             onClick={onToggleTheme}
@@ -115,10 +105,10 @@ export default function BrandBar({
                 onDiscardDraft={onDiscardDraft}
                 discarded={discarded}
                 onUndoDiscard={onUndoDiscard}
+                frameworks={frameworks}
               />
             )}
           </div>
-        </Collapse>
       </header>
     </>
   )

@@ -190,6 +190,33 @@ export function starterBody(path: string, title: string): string {
   ].join('\n')
 }
 
+/**
+ * A new framework's overview: the template's overview shape. Its page map,
+ * "What this framework covers", fills itself in as pages are added to the
+ * framework (see `syncFrameworkMap` in newFrameworks.ts); until then a hint
+ * holds its place.
+ */
+export function frameworkOverviewStarter(slug: string, name: string): string {
+  const path = `${DOCS_ROOT}${slug}/overview.mdx`
+  return starterBody(path, name)
+    .replace(PLACEHOLDERS.takeaway, PLACEHOLDERS.frameworkTakeaway)
+    .replace(
+      [PLACEHOLDERS.intro, '', `## ${PLACEHOLDERS.basicsHeading}`, '', PLACEHOLDERS.basics, '', `## ${PLACEHOLDERS.sectionHeading}`, '', PLACEHOLDERS.section].join('\n'),
+      [
+        PLACEHOLDERS.frameworkIntro,
+        '',
+        '## What this framework covers',
+        '',
+        PLACEHOLDERS.mapIntro,
+        '',
+        '## Related frameworks',
+        '',
+        `- ${PLACEHOLDERS.related}`,
+      ].join('\n'),
+    )
+    .replace(`- ${PLACEHOLDERS.reading}`, `- ${PLACEHOLDERS.domainReading}`)
+}
+
 /* ------------------------------------------------------------------ *
  * tags
  * ------------------------------------------------------------------ */

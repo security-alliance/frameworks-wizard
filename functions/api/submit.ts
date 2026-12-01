@@ -27,13 +27,23 @@
 // entry it follows. It must not exist yet, upstream or in their copy, and its
 // sidebar line is written here into vocs.config.ts (see _lib/sidebar.ts). The
 // browser never sends that file.
+//
+// NEW FRAMEWORK
+//
+// A suggestion can also start one framework: `framework` names it and its
+// folder. The folder must not exist yet, upstream or in their copy; every page
+// sent into it is new, sits directly in it, and one of them is its
+// `overview.mdx`. Its sidebar group is written here like a new page's line,
+// and so is the folder's `index.mdx` (see _lib/folderIndex.ts).
 
 import { readSession, tokenUsable } from '../_lib/session.js'
 import { PRIVATE, failure, githubFailure, json, missingEnv, sameOrigin } from '../_lib/http.js'
 import { GitHubError, encodePath, gh, ghGraphql, toBase64 } from '../_lib/github.js'
 import { findFork } from '../_lib/fork.js'
 import { merge3 } from '../_lib/merge.js'
-import { addSidebarLinks } from '../_lib/sidebar.js'
+import { addFrameworkGroup, addSidebarLinks, orderFrameworkPages } from '../_lib/sidebar.js'
+import { folderIndex } from '../_lib/folderIndex.js'
+import { TAGS_FILE, withNewPages as withNewPageTags } from '../_lib/tagsFile.js'
 import { CONTRIBUTORS_FILE, addProfile, hasProfile, readProfile } from '../_lib/profile.js'
 import type { ProfileInput } from '../_lib/profile.js'
 import type { SidebarLink } from '../_lib/sidebar.js'
@@ -47,8 +57,15 @@ interface FileInput {
   /** The page with their edit. */
   content: string
   /** Only on a new page: what goes in the sidebar, and after which entry (or,
-   *  first in its section, before which). */
+   *  first in its section, before which). A new framework's overview has
+   *  neither: it comes first. */
   create?: { title: string; after?: string; before?: string }
+}
+
+/** A framework the suggestion starts: `docs/pages/<slug>/`, named `name`. */
+interface FrameworkInput {
+  slug: string
+  name: string
 }
 
 const SIDEBAR_FILE = 'vocs.config.ts'
@@ -61,6 +78,8 @@ interface Input {
   /** Their contributors.json profile, to add in the same commit, if they
    *  have none yet. See _lib/profile.ts. */
   profile?: ProfileInput
+  /** At most one per suggestion. */
+  framework?: FrameworkInput
 }
 
 // The commit is made through GraphQL rather than REST's "update a file": GitHub
@@ -93,10 +112,14 @@ export async function onRequestPost({ request, env }: Ctx): Promise<Response> {
 
   const { token } = session
   const upstream = env.UPSTREAM_REPO
+  // Which call GitHub refused is said with its answer: this names the step.
+  let step = ''
   try {
+    step = 'finding your copy of the docs'
     const fork = await findFork(token, session, upstream)
     if (fork.status !== 'ready') return failure(409, 'needs-setup')
 
+    step = 'comparing your copy with the docs'
     const { merge_base_commit } = await gh<{ merge_base_commit: { sha: string } }>(
       token,
       `/repos/${upstream}/compare/${BRANCH}...${fork.owner}:${encodeURIComponent(fork.branch)}?per_page=1`,
@@ -107,13 +130,26 @@ export async function onRequestPost({ request, env }: Ctx): Promise<Response> {
     const creates = input.files.filter((f) => f.create)
     // The sidebar and the contributors file are read with the pages, after
     // them, when there's a page to add to the one or a profile to the other.
-    const read = [...paths, ...(creates.length ? [SIDEBAR_FILE] : []), ...(input.profile ? [CONTRIBUTORS_FILE] : [])]
+    // The tags file too, so the docs' tag filter has new pages (_lib/tagsFile.ts).
+    const read = [...paths, ...(creates.length ? [SIDEBAR_FILE, TAGS_FILE] : []), ...(input.profile ? [CONTRIBUTORS_FILE] : [])]
     const sidebarAt = creates.length ? paths.length : -1
+    const tagsAt = creates.length ? paths.length + 1 : -1
     const contributorsAt = input.profile ? read.length - 1 : -1
-    const [inCopy, upstreamNow] = await Promise.all([
+    // A new framework's folder, if anything is there already, here or upstream.
+    const folder = input.framework ? `docs/pages/${input.framework.slug}` : null
+    step = 'reading the pages'
+    const [inCopy, upstreamNow, folderTaken] = await Promise.all([
       readFiles(token, fork.repo, base, read),
       readFiles(token, upstream, BRANCH, read),
+      folder
+        ? Promise.all([pathExists(token, fork.repo, base, folder), pathExists(token, upstream, BRANCH, folder)]).then(
+            (r) => r.some(Boolean),
+          )
+        : false,
     ])
+    if (folderTaken) {
+      return failure(409, 'invalid', `Someone just added a framework at /${input.framework!.slug}. Rename yours and send again.`)
+    }
 
     // Each page is checked on its own; anything that stops one stops the
     // whole suggestion, and the answer names the pages so the contributor
@@ -165,16 +201,49 @@ export async function onRequestPost({ request, env }: Ctx): Promise<Response> {
       if (copy === null || now === null) {
         return failure(500, 'server', "The docs' sidebar couldn't be read. Please tell us on Discord.")
       }
-      const links: SidebarLink[] = creates.map((f) => ({
-        link: `/${f.path.replace(/^docs\/pages\//, '').replace(/\.mdx$/, '')}`,
-        text: f.create!.title,
-        after: f.create!.after,
-        before: f.create!.before,
-      }))
-      const sidebar = addSidebarLinks(copy, links)
+      const link = (f: FileInput) => `/${f.path.replace(/^docs\/pages\//, '').replace(/\.mdx$/, '')}`
+      const inFramework = (f: FileInput) => !!folder && f.path.startsWith(`${folder}/`)
+      const links: SidebarLink[] = creates
+        .filter((f) => !inFramework(f))
+        .map((f) => ({ link: link(f), text: f.create!.title, after: f.create!.after, before: f.create!.before }))
+      let sidebar = links.length ? addSidebarLinks(copy, links) : copy
       if (typeof sidebar !== 'string') return failure(409, 'invalid', sidebar.error)
+      if (input.framework) {
+        const { slug, name } = input.framework
+        // In the sidebar the overview is "Overview", as in every framework.
+        const pages = creates.filter(inFramework).map((f) => ({
+          link: link(f),
+          text: link(f) === `/${slug}/overview` ? 'Overview' : f.create!.title,
+          after: f.create!.after,
+          raw: f.content,
+        }))
+        const overview = pages.find((p) => p.link === `/${slug}/overview`)!
+        const ordered = orderFrameworkPages(
+          overview,
+          pages.filter((p) => p !== overview),
+        )
+        if (!ordered) return failure(400, 'invalid', 'A page of your framework is placed after a page that isn’t in it.')
+        sidebar = addFrameworkGroup(sidebar, { name, pages: ordered })
+        if (typeof sidebar !== 'string') return failure(409, 'invalid', sidebar.error)
+        additions.push({
+          path: `${folder}/index.mdx`,
+          contents: toBase64(folderIndex(slug, ordered.map((p) => ({ route: p.link, raw: p.raw })))),
+        })
+      }
       if (now !== copy && merge3(now, copy, sidebar) === null) overlap.push(SIDEBAR_FILE)
       additions.push({ path: SIDEBAR_FILE, contents: toBase64(sidebar) })
+
+      // Each new page's tags, as the docs build would list them. Left for the
+      // next refresh if the file isn't there or can't be read.
+      const tagsCopy = inCopy[tagsAt]
+      const tagsNow = upstreamNow[tagsAt]
+      if (tagsCopy !== null) {
+        const tagged = withNewPageTags(tagsCopy, creates.map((f) => ({ route: link(f), raw: f.content })), sidebar)
+        if (tagged && tagged !== tagsCopy) {
+          if (tagsNow !== null && tagsNow !== tagsCopy && merge3(tagsNow, tagsCopy, tagged) === null) overlap.push(TAGS_FILE)
+          additions.push({ path: TAGS_FILE, contents: toBase64(tagged) })
+        }
+      }
     }
 
     // Their profile, unless one is there already, here or upstream (a PR
@@ -198,8 +267,10 @@ export async function onRequestPost({ request, env }: Ctx): Promise<Response> {
     const bodyText =
       input.profile && !profileAdded ? input.body.replace(/^- \*\*Contributor profile:\*\*.*\n?/m, '') : input.body
 
+    step = 'making a branch in your copy'
     const branch = await createBranch(token, fork.repo, paths, base)
     try {
+      step = 'saving your changes in your copy'
       await ghGraphql(token, CREATE_COMMIT, {
         input: {
           branch: { repositoryNameWithOwner: fork.repo, branchName: branch },
@@ -209,6 +280,7 @@ export async function onRequestPost({ request, env }: Ctx): Promise<Response> {
           fileChanges: { additions },
         },
       })
+      step = 'opening the pull request'
       const pr = await gh<{ html_url: string; number: number }>(token, `/repos/${upstream}/pulls`, {
         method: 'POST',
         body: {
@@ -233,6 +305,7 @@ export async function onRequestPost({ request, env }: Ctx): Promise<Response> {
       throw e
     }
   } catch (e) {
+    if (e instanceof GitHubError && step) e.message = `${e.message} (while ${step})`
     return githubFailure(e)
   }
 }
@@ -269,6 +342,18 @@ async function readFiles(
   })
 }
 
+// Whether anything, a file or a folder, is at `path` on `ref`: GitHub answers
+// 404 when there's nothing there.
+async function pathExists(token: string, repo: string, ref: string, path: string): Promise<boolean> {
+  try {
+    await gh(token, `/repos/${repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(ref)}`)
+    return true
+  } catch (e) {
+    if (e instanceof GitHubError && e.status === 404) return false
+    throw e
+  }
+}
+
 // A string is the reason the input was refused, written for the contributor.
 async function readInput(request: Request): Promise<Input | string> {
   if (!request.headers.get('Content-Type')?.startsWith('application/json')) {
@@ -287,6 +372,14 @@ async function readInput(request: Request): Promise<Input | string> {
   if (!raw?.length) return 'There are no changes to send.'
   if (raw.length > MAX_FILES) return `A suggestion can include up to ${MAX_FILES} pages.`
 
+  let framework: FrameworkInput | undefined
+  if (data.framework !== undefined) {
+    const fw = readFramework(data.framework)
+    if (typeof fw === 'string') return fw
+    framework = fw
+  }
+  const folder = framework ? `docs/pages/${framework.slug}/` : null
+
   const files: FileInput[] = []
   const seen = new Set<string>()
   let total = 0
@@ -296,9 +389,11 @@ async function readInput(request: Request): Promise<Input | string> {
       return "One of these pages can't be edited with the wizard."
     }
     seen.add(path)
+    const inFramework = !!folder && path.startsWith(folder)
+    if (inFramework && f?.create === undefined) return 'Every page of a new framework is a new page.'
     let create: FileInput['create']
     if (f?.create !== undefined) {
-      const c = readCreate(path, f.create)
+      const c = inFramework ? readFrameworkCreate(path, f.create, framework!.slug) : readCreate(path, f.create)
       if (typeof c === 'string') return c
       if (original !== '') return 'A new page has no earlier version.'
       create = c
@@ -320,12 +415,60 @@ async function readInput(request: Request): Promise<Input | string> {
     return 'The title is missing or too long.'
   }
   if (typeof body !== 'string' || body.length > MAX_BODY) return 'The description is too long.'
+  if (framework && !seen.has(`${folder}overview.mdx`)) return 'A new framework needs its overview page.'
+  const input: Input = { files, title: title.trim(), body, ...(framework ? { framework } : {}) }
   if (data.profile !== undefined) {
     const profile = readProfile(data.profile)
     if (typeof profile === 'string') return profile
-    return { files, title: title.trim(), body, profile }
+    input.profile = profile
   }
-  return { files, title: title.trim(), body }
+  return input
+}
+
+// A new framework's folder follows the contributing guide, like a page's
+// address: kebab-case, normal dashes only.
+const FOLDER = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const MAX_FRAMEWORK_NAME = 60
+
+function readFramework(raw: unknown): FrameworkInput | string {
+  const { slug, name } = (raw ?? {}) as Record<string, unknown>
+  if (typeof slug !== 'string' || !FOLDER.test(slug) || slug.length > 60) {
+    return 'A new framework’s address can only have lowercase letters, numbers and dashes.'
+  }
+  if (
+    typeof name !== 'string' ||
+    !name.trim() ||
+    name.trim().length > MAX_FRAMEWORK_NAME ||
+    /[\u0000-\u001f]/.test(name)
+  ) {
+    return `A new framework needs a name of up to ${MAX_FRAMEWORK_NAME} characters.`
+  }
+  return { slug, name: name.trim() }
+}
+
+// A page of a new framework sits directly in its folder. The overview comes
+// first and is placed after nothing; every other page goes after another page
+// of the framework.
+function readFrameworkCreate(path: string, raw: unknown, slug: string): FileInput['create'] | string {
+  const { title, after, before } = (raw ?? {}) as Record<string, unknown>
+  const parts = path.split('/')
+  const name = parts.pop()!
+  if (parts.length !== 3 || !NEW_NAME.test(name)) {
+    return 'A new framework’s pages go directly in its folder, with lowercase letters, numbers and dashes in their address.'
+  }
+  if (typeof title !== 'string' || !title.trim() || title.length > 120 || /[\u0000-\u001f]/.test(title)) {
+    return 'A new page needs a title of up to 120 characters.'
+  }
+  if (before !== undefined && before !== '') return 'A new framework’s overview stays its first page.'
+  if (name === 'overview.mdx') {
+    if (after !== undefined && after !== '') return 'A new framework’s overview stays its first page.'
+    return { title: title.trim() }
+  }
+  const self = `/${slug}/${name.replace(/\.mdx$/, '')}`
+  if (typeof after !== 'string' || !LINK.test(after) || after.split('/').length !== 3 || !after.startsWith(`/${slug}/`) || after === self) {
+    return 'A page of a new framework has to go after another page of that framework.'
+  }
+  return { title: title.trim(), after }
 }
 
 // A new page's address follows the contributing guide: kebab-case, normal

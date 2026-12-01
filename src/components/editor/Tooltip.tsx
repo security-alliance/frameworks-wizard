@@ -28,8 +28,11 @@ export default function Tooltip({
   name,
   hint,
   off = false,
+  side = 'bottom',
   children,
 }: {
+  /** Where it opens: under the control, or to its right (the panel's rail). */
+  side?: 'bottom' | 'right'
   name: string
   hint?: ReactNode
   /** Kept quiet, e.g. while the control's own panel is open below it. */
@@ -59,8 +62,8 @@ export default function Tooltip({
     if (timer.current) clearTimeout(timer.current)
   }, [])
 
-  // Esc hides it without moving focus, and without also leaving focus mode,
-  // which Esc does elsewhere.
+  // Esc hides it without moving focus, and without reaching anything else
+  // listening for Esc.
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
@@ -93,13 +96,13 @@ export default function Tooltip({
         role="tooltip"
         onMouseEnter={() => show(true)}
         onMouseLeave={() => hide()}
-        className={`absolute left-1/2 top-full z-40 mt-2 -translate-x-1/2 whitespace-nowrap rounded-md bg-fw-text px-2.5 py-1.5 text-left text-[0.75rem] leading-snug text-fw-bg shadow-lg ${
+        className={`absolute z-40 whitespace-nowrap ${side === 'right' ? 'left-full top-1/2 ml-2 -translate-y-1/2' : 'left-1/2 top-full mt-2 -translate-x-1/2'} rounded-md bg-fw-text px-2.5 py-1.5 text-left text-[0.75rem] leading-snug text-fw-bg shadow-lg ${
           visible ? '' : 'hidden'
         }`}
       >
         <span
           aria-hidden
-          className="absolute -top-1 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 bg-fw-text"
+          className={`absolute h-2 w-2 rotate-45 bg-fw-text ${side === 'right' ? '-left-1 top-1/2 -translate-y-1/2' : '-top-1 left-1/2 -translate-x-1/2'}`}
         />
         <span className="block font-semibold">{name}</span>
         {hint && <span className="block opacity-80">{hint}</span>}
