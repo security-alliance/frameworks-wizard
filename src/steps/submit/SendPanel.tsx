@@ -8,7 +8,7 @@ import {
   GitHubIcon,
   ShieldIcon,
 } from '../../components/ui.js'
-import { REVOKE_URL } from '../../lib/github.js'
+import { REPO, REVOKE_URL } from '../../lib/github.js'
 import { checkFork, signInAndComeBack, submit } from '../../lib/send.js'
 import { rememberReturn } from '../../lib/useWizardRoute.js'
 import type { ForkCheck, SendProblem, Sent, SubmitInput } from '../../lib/send.js'
@@ -28,6 +28,98 @@ import type { AuthState } from '../../lib/types.js'
 // price for it instead of a toll at the door. And it's on the page from the
 // start, in the order things happen, above a Send that waits for it: a first
 // press that turned out not to send anything would read as a failure.
+
+const STATUS_URL = 'https://www.githubstatus.com'
+
+// The docs' own form for problems that aren't about content, filled in ahead
+// so all that's left is to submit it. GitHub fills a form's fields from the
+// query, by field id.
+function reportUrl(code: string): string {
+  const q = new URLSearchParams({
+    template: 'non-content-request.yml',
+    title: 'Contribution wizard: signing in with GitHub didn’t work',
+    description: `Signing in with GitHub from the contribution wizard didn’t work, more than once.\n\nWhat the wizard said: “Signing in didn’t work” (code: ${code}).`,
+  })
+  return `https://github.com/${REPO}/issues/new?${q}`
+}
+
+// What a failed sign-in means, in the words of someone who's never heard of
+// OAuth, and what to do about it. The codes come from the sign-in callback.
+// Anything else, including codes older links still carry, gets the plain one.
+function signInFailure(code: string): { title: string; body: string; github?: boolean } {
+  switch (code) {
+    case 'cancelled':
+      return {
+        title: 'You cancelled on GitHub',
+        body: 'So you’re not signed in. Your draft is still here. Sign in when you’re ready.',
+      }
+    case 'interrupted':
+      return {
+        title: 'The sign-in was interrupted',
+        body: 'It took more than 10 minutes, or it started in another tab or browser. Please sign in again from this page.',
+      }
+    case 'github':
+      return {
+        title: 'GitHub didn’t finish signing you in',
+        body: 'This is usually a short hiccup on GitHub’s side. Wait a minute, then try again.',
+        github: true,
+      }
+    case 'unreachable':
+      return {
+        title: 'We couldn’t reach GitHub',
+        body: 'GitHub didn’t answer. Check your internet connection, wait a minute, then try again.',
+        github: true,
+      }
+    default:
+      return {
+        title: 'Signing in didn’t work',
+        body: 'Please try again. If it keeps happening, let us know so we can fix it.',
+      }
+  }
+}
+
+// How long something has been waiting on GitHub: 0 at first, 1 after a few
+// seconds, 2 once it's clearly slower than usual. Back to 0 when it stops.
+function useWaitStage(active: boolean): 0 | 1 | 2 {
+  const [stage, setStage] = useState<0 | 1 | 2>(0)
+  useEffect(() => {
+    setStage(0)
+    if (!active) return
+    const slow = window.setTimeout(() => setStage(1), 8_000)
+    const slower = window.setTimeout(() => setStage(2), 30_000)
+    return () => {
+      window.clearTimeout(slow)
+      window.clearTimeout(slower)
+    }
+  }, [active])
+  return stage
+}
+
+// Said instead of the usual line while a wait drags on, so a slow GitHub
+// doesn't look like a wizard that's stuck.
+function StillWaiting({ stage }: { stage: 1 | 2 }) {
+  return stage === 1 ? (
+    <>Still waiting for GitHub, it can be slow sometimes. Keep this tab open: your draft is safe.</>
+  ) : (
+    <>
+      GitHub is slower than usual right now. Keep this tab open: your draft is safe.{' '}
+      <StatusLink />
+    </>
+  )
+}
+
+function StatusLink() {
+  return (
+    <a
+      href={STATUS_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="font-medium text-brand-hover underline"
+    >
+      Check GitHub&apos;s status
+    </a>
+  )
+}
 
 type Phase =
   /** `setUp` is their copy, when the setup has just been finished. */
@@ -138,6 +230,9 @@ export default function SendPanel({
 
   const sending = phase.kind === 'sending'
   const busy = phase.kind === 'checking' || sending
+  const waitStage = useWaitStage(
+    busy || auth.status === 'loading' || (phase.kind === 'setup' && !!phase.checking),
+  )
 
   let button: ReactNode
   let line: ReactNode
@@ -146,7 +241,7 @@ export default function SendPanel({
     line = 'Sending needs the deployed wizard. This local preview can’t sign in.'
   } else if (auth.status === 'loading') {
     button = <Button disabled>Send for review</Button>
-    line = 'One moment…'
+    line = waitStage ? <StillWaiting stage={waitStage} /> : 'One moment…'
   } else if (auth.status === 'out') {
     button = (
       <Button onClick={signInAndComeBack}>
@@ -184,7 +279,9 @@ export default function SendPanel({
     )
     // What pressing it does, said next to it, so sending isn't a leap of
     // faith: who it's from, where it goes, and that nothing is published yet.
-    line = sending
+    line = waitStage
+      ? <StillWaiting stage={waitStage} />
+      : sending
       ? `Saving your change${pages.length > 1 ? 's' : ''} to your copy and opening your suggestion. This takes a few seconds.`
       : phase.kind === 'checking'
         ? 'Making sure your copy of the docs is ready.'
@@ -199,6 +296,13 @@ export default function SendPanel({
     <>
       <div className="space-y-5 px-6 pb-6">
         {auth.status === 'out' && <SignInPanel authError={authError} />}
+        {auth.status === 'in' && authError && (
+          <p className="text-[0.8125rem] leading-relaxed text-fw-muted">
+            <span className="font-semibold text-fw-text">Signing in again didn&apos;t work</span>,
+            but you&apos;re still signed in
+            {auth.user?.login ? ` as @${auth.user.login}` : ''}, so you can send.
+          </p>
+        )}
         {preview}
         {phase.kind === 'setup' && (
           <SetupPanel
@@ -243,14 +347,7 @@ function SignInPanel({ authError }: { authError: string | null }) {
         </li>
         <li>You&apos;ll come straight back here, with your draft and note where you left them.</li>
       </ul>
-      {authError && (
-        <p
-          role="alert"
-          className="mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400"
-        >
-          That didn&apos;t work ({authError}). Please try again.
-        </p>
-      )}
+      {authError && <SignInFailure code={authError} />}
       {/* Signing out and revoking are different things, and only one of them
           is under our control. Saying so here, at the moment access is asked
           for, is the honest place for it. */}
@@ -276,6 +373,33 @@ function SignInPanel({ authError }: { authError: string | null }) {
         </p>
       </details>
     </section>
+  )
+}
+
+function SignInFailure({ code }: { code: string }) {
+  const { title, body, github } = signInFailure(code)
+  return (
+    <div
+      role="alert"
+      className="mt-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs leading-relaxed text-fw-muted"
+    >
+      <p className="font-semibold text-red-400">{title}</p>
+      <p className="mt-0.5">
+        {body}{' '}
+        {github ? (
+          <StatusLink />
+        ) : code !== 'cancelled' && code !== 'interrupted' ? (
+          <a
+            href={reportUrl(code)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-brand-hover underline"
+          >
+            Report the problem on GitHub
+          </a>
+        ) : null}
+      </p>
+    </div>
   )
 }
 

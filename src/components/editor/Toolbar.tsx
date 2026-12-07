@@ -4,6 +4,7 @@ import CopyInstructions from './CopyInstructions.js'
 import StyleMenu from './StyleMenu.js'
 import Tooltip, { Keys } from './Tooltip.js'
 import { shortcut } from '../../lib/format.js'
+import { listInChecklist } from '../../lib/tiptapConfig.js'
 import type { ChainedCommands, Editor } from '@tiptap/react'
 import type { ReactNode } from 'react'
 import {
@@ -58,6 +59,14 @@ export default function Toolbar({
     if (!live) return
     live.view.focus()
     fn(live.chain()).run()
+  }
+  // Inside a checklist a list belongs to one line, not to the whole checklist.
+  const runList = (name: 'bulletList' | 'orderedList') => () => {
+    if (!live) return
+    live.view.focus()
+    if (listInChecklist(live, name)) return
+    if (name === 'bulletList') live.chain().toggleBulletList().run()
+    else live.chain().toggleOrderedList().run()
   }
 
   return (
@@ -114,7 +123,7 @@ export default function Toolbar({
           hint={<>Type <Keys>-</Keys> and a space, or {shortcut('Mod-Shift-8')}</>}
           active={on('bulletList')}
           disabled={disabled}
-          onClick={run((c) => c.toggleBulletList())}
+          onClick={runList('bulletList')}
         >
           <ListIcon />
         </Btn>
@@ -123,7 +132,7 @@ export default function Toolbar({
           hint={<>Type <Keys>1.</Keys> and a space, or {shortcut('Mod-Shift-7')}</>}
           active={on('orderedList')}
           disabled={disabled}
-          onClick={run((c) => c.toggleOrderedList())}
+          onClick={runList('orderedList')}
         >
           <OrderedListIcon />
         </Btn>

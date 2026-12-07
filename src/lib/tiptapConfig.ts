@@ -9,7 +9,10 @@ import { Paragraph } from '@tiptap/extension-paragraph'
 import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { Markdown } from 'tiptap-markdown'
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
+import type { EditorState, Transaction } from '@tiptap/pm/state'
+import { findWrapping } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import type { EditorView } from '@tiptap/pm/view'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import { FOLLOWS_TEXT, PLACEHOLDER_TEXTS } from './placeholders.js'
 
@@ -411,7 +414,33 @@ function withPlaceholders(editor: Editor): PmNode {
     return false
   })
   for (const f of fills.reverse()) tr.insert(f.at, editor.schema.text(f.hint))
+  dropEmptyItems(tr)
   return tr.doc
+}
+
+const LIST_TYPES = new Set(['bulletList', 'orderedList', 'taskList', 'numberedTaskList'])
+
+const isEmptyItem = (item: PmNode) =>
+  item.childCount === 1 && item.firstChild?.type.name === 'paragraph' && item.firstChild.content.size === 0
+
+// An empty bullet or checklist line after one with text, as Enter leaves it at
+// the end of a list. Written out it's a bare `-` (or `- [ ]`), and markdown
+// reads a bare `-` straight under text as more of that text: "gjhbkjn -". The
+// section then no longer matches what was written, and locks. There's nothing
+// in the line to publish, so it's left out. A list of only empty items, like a
+// template's numbered blanks, stays as it is.
+function dropEmptyItems(tr: Transaction): void {
+  const drops: { from: number; to: number }[] = []
+  tr.doc.descendants((node, pos) => {
+    if (!LIST_TYPES.has(node.type.name)) return true
+    let afterText = false
+    node.forEach((item, offset) => {
+      if (!isEmptyItem(item)) afterText = true
+      else if (afterText) drops.push({ from: pos + 1 + offset, to: pos + 1 + offset + item.nodeSize })
+    })
+    return true
+  })
+  for (const d of drops.sort((a, b) => b.from - a.from)) tr.delete(d.from, d.to)
 }
 
 /* ------------------------------------------------------------------ *
@@ -747,6 +776,232 @@ const ChecklistFromBullet = Extension.create({
   },
 })
 
+// Lists inside a checklist. A checklist line is a box and its text, and what
+// goes under it (sub-items, or bullets after "Do this:") belongs to that line.
+// The editor's own list commands don't know this: the toolbar's bullet button
+// turned the whole checklist into a bulleted list, and `- ` typed on a new
+// checklist line did nothing at all. Here:
+// - `- ` or `1. ` at the start of a checklist line, or the list buttons, move
+//   that line under the one above, as its first bullet or step. On the first
+//   line, with nothing above, the bullet button takes the box off instead.
+// - Enter or Shift+Tab on an empty last bullet under a checklist line leaves
+//   the bullets for a new checklist line below. Without this, Enter made a
+//   plain paragraph inside the line, with no box, and a new box took two more
+//   presses nobody could guess.
+// - A faded "Add a checklist line" under the checklist being edited adds a line
+//   at its end, for anyone who'd rather click than learn the keys.
+type SubList = 'bulletList' | 'orderedList'
+
+/** Where a checklist line's text is: its depth, when the cursor is in the
+ *  line itself (the item's first paragraph), not in what's under it. */
+function checklistLineDepth(tr: Transaction): number | null {
+  const { $from } = tr.selection
+  const d = $from.depth - 1
+  if (d < 1 || $from.node(d).type.name !== 'taskItem' || $from.index(d) !== 0) return null
+  return d
+}
+
+/** Move the checklist line at depth `d` under the line above it, as a list
+ *  item of `name`, keeping the cursor where it was in the text. */
+function lineIntoList(tr: Transaction, d: number, name: SubList): void {
+  const { $from } = tr.selection
+  const schema = tr.doc.type.schema
+  const item = $from.node(d)
+  const pos = $from.before(d)
+  const index = $from.index(d - 1)
+  if (index === 0) {
+    // Nothing above to go under. A bullet becomes a line without a box, the
+    // way the docs write group headings and notes inside a checklist.
+    if (name === 'bulletList') tr.setNodeMarkup(pos, undefined, { ...item.attrs, plain: !item.attrs.plain })
+    return
+  }
+  const prev = $from.node(d - 1).child(index - 1)
+  const prevPos = pos - prev.nodeSize
+  const offset = $from.pos - $from.start()
+  const listItem = schema.nodes.listItem.create(null, item.content)
+  tr.delete(pos, pos + item.nodeSize)
+  // Positions before the deleted line are unchanged.
+  let textStart: number
+  if (prev.lastChild?.type.name === name) {
+    const at = prevPos + prev.nodeSize - 2
+    tr.insert(at, listItem)
+    textStart = at + 2
+  } else {
+    const at = prevPos + prev.nodeSize - 1
+    tr.insert(at, schema.nodes[name].create(null, listItem))
+    textStart = at + 3
+  }
+  tr.setSelection(TextSelection.create(tr.doc, textStart + offset))
+}
+
+/**
+ * The toolbar's list buttons and their shortcuts, inside a checklist. Returns
+ * false when the cursor isn't in one, for the editor's own command to act.
+ */
+export function listInChecklist(editor: Editor, name: SubList): boolean {
+  return editor.commands.command(({ tr }) => {
+    const { $from, $to } = tr.selection
+    const d = $from.depth - 1
+    if (d < 1 || $from.node(d).type.name !== 'taskItem') return false
+    // Across several lines: nothing, rather than the whole checklist.
+    if (!$from.sameParent($to)) return true
+    if ($from.index(d) !== 0) {
+      // A later paragraph under a line, like a note: an ordinary list there.
+      const range = $from.blockRange($to)
+      const wrapping = range && findWrapping(range, tr.doc.type.schema.nodes[name])
+      if (range && wrapping) tr.wrap(range, wrapping)
+      return true
+    }
+    lineIntoList(tr, d, name)
+    return true
+  })
+}
+
+/** Enter or Shift+Tab on an empty last bullet (or step) under a checklist
+ *  line: a new checklist line below that one, and the empty bullet gone. */
+function leaveBullets(state: EditorState, dispatch?: (tr: Transaction) => void): boolean {
+  const { $from, empty } = state.selection
+  const d = $from.depth
+  if (!empty || d < 4 || $from.parent.content.size !== 0) return false
+  const li = $from.node(d - 1)
+  const list = $from.node(d - 2)
+  const task = $from.node(d - 3)
+  if (li.type.name !== 'listItem' || li.childCount !== 1) return false
+  if (list.type.name !== 'bulletList' && list.type.name !== 'orderedList') return false
+  if (task.type.name !== 'taskItem') return false
+  if ($from.index(d - 2) !== list.childCount - 1) return false
+  if (!dispatch) return true
+  const { schema } = state
+  const after = $from.after(d - 3)
+  const [from, to] =
+    list.childCount === 1 ? [$from.before(d - 2), $from.after(d - 2)] : [$from.before(d - 1), $from.after(d - 1)]
+  const tr = state.tr.insert(after, schema.nodes.taskItem.create(null, schema.nodes.paragraph.create()))
+  tr.delete(from, to)
+  tr.setSelection(TextSelection.create(tr.doc, after - (to - from) + 2)).scrollIntoView()
+  dispatch(tr)
+  return true
+}
+
+const TASK_LIST_NAMES = new Set(['taskList', 'numberedTaskList'])
+const addLineKey = new PluginKey<boolean>('checklistAddLine')
+
+/** The faded line under the checklist being edited. Pressing it puts the
+ *  cursor on a new empty line at the end, or on the last line if that's
+ *  already empty. */
+function addLineWidget(
+  view: EditorView,
+  getPos: () => number | undefined,
+  numbered: boolean,
+): HTMLElement {
+  const row = document.createElement('div')
+  row.addEventListener('mousedown', (event) => {
+    // Keeps the focus in the editor, so the line stays and the cursor lands.
+    event.preventDefault()
+    const end = getPos()
+    const list = end === undefined ? null : view.state.doc.resolve(end).nodeBefore
+    if (end === undefined || !list || !TASK_LIST_NAMES.has(list.type.name)) return
+    const last = list.lastChild
+    const { schema } = view.state
+    let tr = view.state.tr
+    let text: number
+    if (last && last.childCount === 1 && last.content.size === 2) {
+      text = end - 1 - last.nodeSize + 2
+    } else {
+      tr = tr.insert(end - 1, schema.nodes.taskItem.create(null, schema.nodes.paragraph.create()))
+      text = end + 1
+    }
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, text)).scrollIntoView())
+    view.focus()
+  })
+  row.className = 'fw-add-line'
+  row.contentEditable = 'false'
+  // A shortcut for the mouse: Enter at the end of the checklist does the same.
+  row.setAttribute('aria-hidden', 'true')
+  const box = document.createElement('span')
+  box.className = 'fw-add-line-box'
+  row.append(box, numbered ? 'Add a step' : 'Add a checklist line')
+  return row
+}
+
+const ChecklistLists = Extension.create({
+  name: 'checklistLists',
+  // Ahead of the lists' own rules, shortcuts and Enter.
+  priority: 1000,
+  addInputRules() {
+    const rule = (find: RegExp, name: SubList) =>
+      new InputRule({
+        find,
+        handler: ({ state, range, chain }) => {
+          const $start = state.doc.resolve(range.from)
+          const d = $start.depth - 1
+          if (d < 1 || $start.node(d).type.name !== 'taskItem' || $start.index(d) !== 0) return null
+          if ($start.parentOffset !== 0) return null
+          chain()
+            .deleteRange(range)
+            .command(({ tr }) => {
+              const line = checklistLineDepth(tr)
+              if (line === null) return false
+              lineIntoList(tr, line, name)
+              return true
+            })
+            .run()
+        },
+      })
+    return [rule(/^\s*([-+*])\s$/, 'bulletList'), rule(/^(\d+)\.\s$/, 'orderedList')]
+  },
+  addKeyboardShortcuts() {
+    return {
+      Enter: ({ editor }) => leaveBullets(editor.state, editor.view.dispatch),
+      'Shift-Tab': ({ editor }) => leaveBullets(editor.state, editor.view.dispatch),
+      'Mod-Shift-8': ({ editor }) => listInChecklist(editor, 'bulletList'),
+      'Mod-Shift-7': ({ editor }) => listInChecklist(editor, 'orderedList'),
+    }
+  },
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<boolean>({
+        key: addLineKey,
+        // Whether this editor has the focus: every section is an editor of its
+        // own, and only the one being typed in shows the line.
+        state: {
+          init: () => false,
+          apply: (tr, focused) => tr.getMeta(addLineKey) ?? focused,
+        },
+        props: {
+          handleDOMEvents: {
+            focus: (view) => {
+              view.dispatch(view.state.tr.setMeta(addLineKey, true))
+              return false
+            },
+            blur: (view) => {
+              view.dispatch(view.state.tr.setMeta(addLineKey, false))
+              return false
+            },
+          },
+          decorations(state) {
+            if (!addLineKey.getState(state)) return null
+            const { $from } = state.selection
+            for (let d = 1; d <= $from.depth; d++) {
+              const list = $from.node(d)
+              if (!TASK_LIST_NAMES.has(list.type.name)) continue
+              const end = $from.after(d)
+              const numbered = list.type.name === 'numberedTaskList'
+              return DecorationSet.create(state.doc, [
+                Decoration.widget(end, (view, getPos) => addLineWidget(view, getPos, numbered), {
+                  side: -1,
+                  ignoreSelection: true,
+                  key: `add-line-${numbered}`,
+                }),
+              ])
+            }
+            return null
+          },
+        },
+      }),
+    ]
+  },
+})
+
 /**
  * The heading levels a line may take where the cursor is: never more than one
  * below the heading above it, the rule the docs' lint checks (MD001). The
@@ -826,6 +1081,7 @@ export const proseExtensions = [
   KeepEmptyListItems,
   EnterAboveHeading,
   ChecklistFromBullet,
+  ChecklistLists,
   ChecklistBoxes,
   PageContextExtension,
   Placeholders,

@@ -541,6 +541,34 @@ body {
 .fw-editor :is(ul, ol)[data-type="taskList"] li p {
   margin: 0;
 }
+/* Under the checklist being edited: a faded line to click for a new one,
+   lined up with the boxes above it. */
+.fw-editor .fw-add-line {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: fit-content;
+  margin-top: 0.2rem;
+  padding: 0.1rem 0.5rem 0.1rem 0.25rem;
+  border-radius: 0.375rem;
+  color: var(--fw-faint);
+  font-size: 0.875em;
+  opacity: 0.7;
+  cursor: pointer;
+  user-select: none;
+  transition: opacity 120ms, color 120ms;
+}
+.fw-editor .fw-add-line:hover {
+  opacity: 1;
+  color: var(--fw-muted);
+}
+.fw-editor .fw-add-line-box {
+  width: 15px;
+  height: 15px;
+  border: 1.5px dashed currentColor;
+  border-radius: 3px;
+  flex: none;
+}
 
 /* The scroll arrows give way to the formatting help, which docks into the same
    corner (see EditStep). */
